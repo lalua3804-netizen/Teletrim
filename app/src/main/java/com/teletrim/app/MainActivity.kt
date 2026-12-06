@@ -1,7 +1,15 @@
 package com.teletrim.app
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -9,6 +17,11 @@ import android.provider.MediaStore
 import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,21 +32,24 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var etServerUrl: EditText
     private lateinit var etUrl: EditText
-    private lateinit var btnCheckInfo: Button
-    private lateinit var tvEstimate: TextView
     private lateinit var rgMode: RadioGroup
     private lateinit var rbTrim: RadioButton
-    private lateinit var spinnerFormat: Spinner
     private lateinit var layoutTrimTimes: LinearLayout
     private lateinit var etStart: EditText
     private lateinit var etEnd: EditText
+    private lateinit var spinnerMethod: Spinner
+    private lateinit var layoutServerBox: LinearLayout
+    private lateinit var etServerUrl: EditText
+    private lateinit var btnCheckInfo: Button
+    private lateinit var tvEstimate: TextView
+    private lateinit var spinnerFormat: Spinner
     private lateinit var btnStart: Button
     private lateinit var btnCancel: Button
     private lateinit var progressBar: ProgressBar
@@ -48,29 +64,42 @@ class MainActivity : AppCompatActivity() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var activeJob: Job? = null
     private var currentServerJobId: String? = null
-    private var isCancelledByUser = false
     private var currentPartFile: File? = null
+    private var isCancelledByUser = false
 
     private var videoDurationSec = 0.0
     private var videoSizeBytes = 0L
 
-    private val videoFormats = listOf("mp4", "mkv")
-    private val audioFormats = listOf("mp3", "m4a", "opus")
+    private val methods = listOf(
+        "Hugging Face Server (Resumable)",
+        "FFmpegKit (-c copy Zero Lag)",
+        "Android Native (MediaExtractor + Muxer)"
+    )
+
+    companion object {
+        private const val CHANNEL_ID = "teletrim_progress_channel"
+        private const val NOTIF_ID = 101
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        etServerUrl = findViewById(R.id.etServerUrl)
+        createNotificationChannel()
+        requestNotificationPermission()
+
         etUrl = findViewById(R.id.etUrl)
-        btnCheckInfo = findViewById(R.id.btnCheckInfo)
-        tvEstimate = findViewById(R.id.tvEstimate)
         rgMode = findViewById(R.id.rgMode)
         rbTrim = findViewById(R.id.rbTrim)
-        spinnerFormat = findViewById(R.id.spinnerFormat)
         layoutTrimTimes = findViewById(R.id.layoutTrimTimes)
         etStart = findViewById(R.id.etStart)
         etEnd = findViewById(R.id.etEnd)
+        spinnerMethod = findViewById(R.id.spinnerMethod)
+        layoutServerBox = findViewById(R.id.layoutServerBox)
+        etServerUrl = findViewById(R.id.etServerUrl)
+        btnCheckInfo = findViewById(R.id.btnCheckInfo)
+        tvEstimate = findViewById(R.id.tvEstimate)
+        spinnerFormat = findViewById(R.id.spinnerFormat)
         btnStart = findViewById(R.id.btnStart)
         btnCancel = findViewById(R.id.btnCancel)
         progressBar = findViewById(R.id.progressBar)
@@ -79,24 +108,77 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("TeleTrimPrefs", Context.MODE_PRIVATE)
         etServerUrl.setText(prefs.getString("server_url", ""))
 
-        updateFormatSpinner(isTrim = true)
+        spinnerMethod.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, methods)
+        spinnerMethod.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                layoutServerBox.visibility = if (pos == 0) View.VISIBLE else View.GONE
+                updateFormatSpinner()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
 
         rgMode.setOnCheckedChangeListener { _, checkedId ->
             val isTrim = checkedId == R.id.rbTrim
             layoutTrimTimes.visibility = if (isTrim) View.VISIBLE else View.GONE
-            updateFormatSpinner(isTrim)
-            updateEstimateText()
+            updateFormatSpinner()
         }
+
+        updateFormatSpinner()
 
         btnCheckInfo.setOnClickListener { checkVideoInfo() }
         btnStart.setOnClickListener { startProcess() }
         btnCancel.setOnClickListener { cancelProcess() }
     }
+    private fun updateFormatSpinner() {
+        val isTrim = rbTrim.isChecked
+        val methodIdx = spinnerMethod.selectedItemPosition
+        val formats = when {
+            methodIdx == 2 && isTrim -> listOf("mp4")
+            methodIdx == 2 && !isTrim -> listOf("m4a")
+            isTrim -> listOf("mp4", "mkv")
+            else -> listOf("m4a", "mp3", "opus")
+        }
+        spinnerFormat.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, formats)
+    }
 
-    private fun updateFormatSpinner(isTrim: Boolean) {
-        val list = if (isTrim) videoFormats else audioFormats
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
-        spinnerFormat.adapter = adapter
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 200)
+            }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "TeleTrim Progress",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showNotification(title: String, text: String, progress: Int = -1, ongoing: Boolean = false) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoing)
+
+        if (progress in 0..100) {
+            builder.setProgress(100, progress, false)
+        } else if (!ongoing) {
+            builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
+            builder.setProgress(0, 0, false)
+        }
+        nm.notify(NOTIF_ID, builder.build())
     }
 
     private fun getCleanServerUrl(): String {
@@ -112,67 +194,42 @@ class MainActivity : AppCompatActivity() {
         val server = getCleanServerUrl()
         val videoUrl = etUrl.text.toString().trim()
         if (server.isEmpty() || videoUrl.isEmpty()) {
-            tvEstimate.text = "Pehla Server URL ane Video Link banne nakho."
+            tvEstimate.text = "Pehla Server URL ane Video Link nakho."
             return
         }
-
-        tvEstimate.text = "Video ni mahiti check thai rahi chhe..."
+        tvEstimate.text = "Check thai rahyu chhe..."
         scope.launch(Dispatchers.IO) {
             try {
-                val json = JSONObject().put("url", videoUrl).toString()
-                val body = json.toRequestBody("application/json".toMediaType())
+                val body = JSONObject().put("url", videoUrl).toString()
+                    .toRequestBody("application/json".toMediaType())
                 val req = Request.Builder().url("$server/info").post(body).build()
                 client.newCall(req).execute().use { resp ->
-                    val resStr = resp.body?.string() ?: "{}"
-                    val obj = JSONObject(resStr)
+                    val obj = JSONObject(resp.body?.string() ?: "{}")
                     videoDurationSec = obj.optDouble("duration_sec", 0.0)
                     videoSizeBytes = obj.optLong("size_bytes", 0L)
                 }
-                withContext(Dispatchers.Main) { updateEstimateText() }
-            } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    tvEstimate.text = "Info check error: ${e.message}"
+                    val trimDur = (parseTimeToSec(etEnd.text.toString()) - parseTimeToSec(etStart.text.toString())).coerceAtLeast(1.0)
+                    val estTrim = if (videoDurationSec > 0 && videoSizeBytes > 0) ((trimDur / videoDurationSec) * videoSizeBytes).toLong() else 0L
+                    val estAudio = (videoDurationSec * 16_000).toLong()
+                    tvEstimate.text = "Original: ${formatSize(videoSizeBytes)} | Trim: ~${formatSize(estTrim)} | Audio: ~${formatSize(estAudio)}"
                 }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { tvEstimate.text = "Server response nathi aavyo: ${e.message}" }
             }
-        }
-    }
-
-    private fun updateEstimateText() {
-        if (videoDurationSec <= 0 && videoSizeBytes <= 0) return
-
-        val durStr = formatDuration(videoDurationSec)
-        val origSizeStr = formatSize(videoSizeBytes)
-
-        val trimStart = parseTimeToSec(etStart.text.toString())
-        val trimEnd = parseTimeToSec(etEnd.text.toString())
-        val trimDur = if (trimEnd > trimStart) trimEnd - trimStart else 30.0
-
-        val estTrimBytes = if (videoDurationSec > 0 && videoSizeBytes > 0) {
-            ((trimDur / videoDurationSec) * videoSizeBytes).toLong()
-        } else 0L
-
-        val estAudioMp3Bytes = (videoDurationSec * 16_000).toLong() // ~128kbps
-        val estAudioOpusBytes = (videoDurationSec * 8_000).toLong() // ~64kbps
-
-        tvEstimate.text = buildString {
-            append("Original Video: $origSizeStr | Length: $durStr\n")
-            if (estTrimBytes > 0) {
-                append("Andajit Trim Data (${formatDuration(trimDur)}): ~${formatSize(estTrimBytes)}\n")
-            }
-            append("Andajit Audio Data: MP3/M4A ~${formatSize(estAudioMp3Bytes)} | OPUS ~${formatSize(estAudioOpusBytes)}")
         }
     }
 
     private fun startProcess() {
-        val server = getCleanServerUrl()
         val videoUrl = etUrl.text.toString().trim()
         val isTrim = rbTrim.isChecked
+        val methodIdx = spinnerMethod.selectedItemPosition
         val format = spinnerFormat.selectedItem.toString()
         val startStr = etStart.text.toString().trim().ifEmpty { "00:00" }
         val endStr = etEnd.text.toString().trim().ifEmpty { "00:30" }
 
-        if (server.isEmpty() || videoUrl.isEmpty()) {
-            tvStatus.text = "Server URL ane Video Link jaruri chhe."
+        if (videoUrl.isEmpty()) {
+            tvStatus.text = "Pehla Telegram Video Link paste karo."
             return
         }
         if (isTrim && parseTimeToSec(endStr) <= parseTimeToSec(startStr)) {
@@ -183,85 +240,84 @@ class MainActivity : AppCompatActivity() {
         isCancelledByUser = false
         setRunningUI(true)
         progressBar.progress = 0
+
+        when (methodIdx) {
+            0 -> runHuggingFaceMethod(videoUrl, isTrim, format, startStr, endStr)
+            1 -> runFFmpegKitMethod(videoUrl, isTrim, format, startStr, endStr)
+            2 -> runNativeExtractorMethod(videoUrl, isTrim, format, startStr, endStr)
+        }
+    }
+    // ==================== METHOD 1: HUGGING FACE SERVER ====================
+    private fun runHuggingFaceMethod(url: String, isTrim: Boolean, format: String, startStr: String, endStr: String) {
+        val server = getCleanServerUrl()
+        if (server.isEmpty()) {
+            tvStatus.text = "Hugging Face Server URL nakho athva biji method pasand karo."
+            setRunningUI(false)
+            return
+        }
         tvStatus.text = "Server ne request mokali rahya chhiye..."
+        showNotification("TeleTrim (Server)", "Server par process sharu thai...", 0, true)
 
         activeJob = scope.launch(Dispatchers.IO) {
             try {
                 val payload = JSONObject().apply {
-                    put("url", videoUrl)
+                    put("url", url)
                     put("mode", if (isTrim) "trim" else "audio")
                     put("format", format)
                     put("start_time", startStr)
                     put("end_time", endStr)
                 }
-                val body = payload.toString().toRequestBody("application/json".toMediaType())
-                val startReq = Request.Builder().url("$server/start").post(body).build()
+                val startReq = Request.Builder().url("$server/start")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
 
                 val jobId = client.newCall(startReq).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("Server error: ${resp.code}")
+                    if (!resp.isSuccessful) throw IOException("Server Error: ${resp.code}")
                     JSONObject(resp.body?.string() ?: "{}").getString("job_id")
                 }
                 currentServerJobId = jobId
 
-                // Step 1: Server Processing Poll (Data bandh hoy to pan wait kare)
-                var readyFileName = ""
-                var readyFileSize = 0L
-                var downloadPath = ""
+                var readyName = ""
+                var readySize = 0L
+                var dlPath = ""
 
                 while (!isCancelledByUser) {
                     try {
-                        val statusReq = Request.Builder().url("$server/status/$jobId").get().build()
-                        val stObj = client.newCall(statusReq).execute().use { resp ->
-                            JSONObject(resp.body?.string() ?: "{}")
+                        val stObj = client.newCall(Request.Builder().url("$server/status/$jobId").get().build()).execute().use {
+                            JSONObject(it.body?.string() ?: "{}")
                         }
                         val status = stObj.optString("status")
                         val prog = stObj.optInt("progress", 0)
-
                         withContext(Dispatchers.Main) {
                             progressBar.progress = prog
-                            tvStatus.text = "Server par processing chalu chhe: $prog%\n(Mobile data bandh karo to pan server par ready thai jashe)"
+                            tvStatus.text = "Server Processing: $prog%"
+                            showNotification("TeleTrim (Server)", "Processing: $prog%", prog, true)
                         }
-
-                        when (status) {
-                            "ready" -> {
-                                readyFileName = stObj.optString("file_name", "output.$format")
-                                readyFileSize = stObj.optLong("file_size", 0L)
-                                downloadPath = stObj.optString("download_path", "/download/$jobId")
-                                break
-                            }
-                            "error" -> throw IOException("Server Error: ${stObj.optString("error")}")
-                            "cancelled" -> return@launch
+                        if (status == "ready") {
+                            readyName = stObj.optString("file_name", "output.$format")
+                            readySize = stObj.optLong("file_size", 0L)
+                            dlPath = stObj.optString("download_path", "/download/$jobId")
+                            break
+                        } else if (status == "error") {
+                            throw IOException(stObj.optString("error"))
                         }
-                    } catch (netErr: IOException) {
+                    } catch (_: IOException) {
                         if (isCancelledByUser) return@launch
                         withContext(Dispatchers.Main) {
-                            tvStatus.text = "Mobile data bandh chhe... Server par kaam chalu chhe.\nData ON karta j fari connect thashe."
+                            tvStatus.text = "Data bandh chhe... Server par kaam chalu chhe."
                         }
                     }
                     delay(2500)
                 }
-
-                if (isCancelledByUser) return@launch
-
-                // Step 2: Resumable Download (First Priority: Resumable, Fallback: Non-Resumable)
-                downloadWithResumePriority("$server$downloadPath", readyFileName, readyFileSize)
-
-            } catch (e: Exception) {
                 if (!isCancelledByUser) {
-                    withContext(Dispatchers.Main) {
-                        tvStatus.text = "Error: ${e.message}"
-                        setRunningUI(false)
-                    }
+                    downloadWithResumePriority("$server$dlPath", readyName, readySize)
                 }
+            } catch (e: Exception) {
+                if (!isCancelledByUser) finishWithError("Server Error: ${e.message}")
             }
         }
     }
 
-    private suspend fun downloadWithResumePriority(
-        downloadUrl: String,
-        fileName: String,
-        expectedSize: Long
-    ) {
+    private suspend fun downloadWithResumePriority(downloadUrl: String, fileName: String, expectedSize: Long) {
         val partFile = File(cacheDir, "$fileName.part")
         currentPartFile = partFile
         if (partFile.exists()) partFile.delete()
@@ -271,118 +327,257 @@ class MainActivity : AppCompatActivity() {
 
         while (!isCancelledByUser && !isCompleted) {
             val downloadedSoFar = if (partFile.exists()) partFile.length() else 0L
-
             if (totalBytes > 0 && downloadedSoFar >= totalBytes) {
                 isCompleted = true
                 break
             }
-
             try {
-                // First priority: Resumable Range header moklo
                 val reqBuilder = Request.Builder().url(downloadUrl)
-                if (downloadedSoFar > 0) {
-                    reqBuilder.addHeader("Range", "bytes=$downloadedSoFar-")
-                } else {
-                    reqBuilder.addHeader("Range", "bytes=0-")
-                }
-
+                reqBuilder.addHeader("Range", "bytes=$downloadedSoFar-")
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     val code = resp.code
-                    val acceptRanges = resp.header("Accept-Ranges") ?: ""
-                    val isResumable = (code == 206) || acceptRanges.equals("bytes", ignoreCase = true)
-
-                    if (code == 416) {
-                        isCompleted = true
-                        return@use
-                    }
-                    if (code != 200 && code != 206) {
-                        throw IOException("Download HTTP Error: $code")
-                    }
-
+                    if (code == 416) { isCompleted = true; return@use }
+                    if (code != 200 && code != 206) throw IOException("HTTP $code")
                     val body = resp.body ?: throw IOException("Empty body")
                     val contentLen = body.contentLength()
+                    val appendMode = (code == 206 && downloadedSoFar > 0)
+                    if (code == 206 && totalBytes <= 0 && contentLen > 0) totalBytes = downloadedSoFar + contentLen
+                    else if (code == 200 && contentLen > 0) totalBytes = contentLen
 
-                    val appendMode: Boolean
-                    if (code == 206) {
-                        appendMode = downloadedSoFar > 0
-                        if (totalBytes <= 0 && contentLen > 0) {
-                            totalBytes = downloadedSoFar + contentLen
-                        }
-                    } else {
-                        // Fallback: Non-Resumable link (200 OK) -> 0 thi download karo
-                        appendMode = false
-                        if (contentLen > 0) totalBytes = contentLen
-                    }
-
-                    val modeLabel = if (isResumable) "Resumable" else "Non-Resumable"
                     var currentBytes = if (appendMode) downloadedSoFar else 0L
-
                     body.byteStream().use { input ->
                         FileOutputStream(partFile, appendMode).use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            var read: Int
-                            var lastUiUpdate = 0L
-
-                            while (input.read(buffer).also { read = it } != -1) {
+                            val buf = ByteArray(64 * 1024)
+                            var r: Int
+                            var lastUi = 0L
+                            while (input.read(buf).also { r = it } != -1) {
                                 if (isCancelledByUser) return
-                                output.write(buffer, 0, read)
-                                currentBytes += read
-
+                                output.write(buf, 0, r)
+                                currentBytes += r
                                 val now = System.currentTimeMillis()
-                                if (now - lastUiUpdate > 300) {
-                                    lastUiUpdate = now
-                                    val pct = if (totalBytes > 0) {
-                                        ((currentBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
-                                    } else 0
+                                if (now - lastUi > 350) {
+                                    lastUi = now
+                                    val pct = if (totalBytes > 0) ((currentBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
                                     withContext(Dispatchers.Main) {
                                         progressBar.progress = pct
-                                        tvStatus.text = "Downloading ($modeLabel): $pct%\n${formatSize(currentBytes)} / ${formatSize(totalBytes)}"
+                                        val msg = "Downloading: $pct% (${formatSize(currentBytes)} / ${formatSize(totalBytes)})"
+                                        tvStatus.text = msg
+                                        showNotification("TeleTrim Download", msg, pct, true)
                                     }
                                 }
                             }
                         }
                     }
-
-                    if (totalBytes <= 0 || partFile.length() >= totalBytes) {
-                        isCompleted = true
-                    }
+                    if (totalBytes <= 0 || partFile.length() >= totalBytes) isCompleted = true
                 }
-            } catch (e: IOException) {
+            } catch (_: IOException) {
                 if (isCancelledByUser) return
-                val savedNow = if (partFile.exists()) partFile.length() else 0L
                 withContext(Dispatchers.Main) {
-                    tvStatus.text = "Download Pause (Data Bandh)\n${formatSize(savedNow)} / ${formatSize(totalBytes)} save chhe.\nData ON thaya pachi tya thi j resume thashe..."
+                    tvStatus.text = "Download Pause (Data Bandh)... Data ON karta resume thashe."
+                    showNotification("TeleTrim Paused", "Mobile data ON thaya pachi resume thashe", -1, true)
                 }
                 delay(3000)
             }
         }
-
         if (isCompleted && !isCancelledByUser) {
             val saved = saveToDownloads(partFile, fileName)
             partFile.delete()
-            withContext(Dispatchers.Main) {
-                progressBar.progress = 100
-                tvStatus.text = if (saved) {
-                    "Complete! File Downloads folder ma save thai:\n$fileName (${formatSize(totalBytes)})"
-                } else {
-                    "File save karva ma error aavi."
-                }
-                setRunningUI(false)
+            finishWithSuccess(saved, fileName, totalBytes)
+        }
+    }
+    // ==================== METHOD 2: FFMPEGKIT (-c copy ZERO LAG) ====================
+    private fun runFFmpegKitMethod(url: String, isTrim: Boolean, format: String, startStr: String, endStr: String) {
+        val fileName = "${if (isTrim) "Trim" else "Audio"}_${System.currentTimeMillis()}.$format"
+        val outFile = File(cacheDir, fileName)
+        if (outFile.exists()) outFile.delete()
+        currentPartFile = outFile
+
+        val startSec = parseTimeToSec(startStr)
+        val endSec = parseTimeToSec(endStr)
+        val durSec = (endSec - startSec).coerceAtLeast(1.0)
+
+        val cmd = if (isTrim) {
+            val fastStart = if (format == "mp4") "-movflags +faststart" else ""
+            "-y -ss $startSec -i \"$url\" -t $durSec -c copy -avoid_negative_ts make_zero $fastStart \"${outFile.absolutePath}\""
+        } else {
+            when (format) {
+                "m4a" -> "-y -i \"$url\" -vn -c:a copy \"${outFile.absolutePath}\""
+                "opus" -> "-y -i \"$url\" -vn -c:a libopus -b:a 64k \"${outFile.absolutePath}\""
+                else -> "-y -i \"$url\" -vn -c:a aac -b:a 128k \"${outFile.absolutePath}\""
             }
+        }
+
+        tvStatus.text = "FFmpegKit (-c copy) chalu chhe..."
+        showNotification("TeleTrim (FFmpegKit)", "Processing chalu chhe...", 0, true)
+
+        FFmpegKit.executeAsync(cmd, { session ->
+            val rc = session.returnCode
+            scope.launch(Dispatchers.IO) {
+                if (isCancelledByUser) {
+                    outFile.delete()
+                    return@launch
+                }
+                if (ReturnCode.isSuccess(rc) && outFile.exists()) {
+                    val size = outFile.length()
+                    val saved = saveToDownloads(outFile, fileName)
+                    outFile.delete()
+                    finishWithSuccess(saved, fileName, size)
+                } else {
+                    outFile.delete()
+                    finishWithError("FFmpegKit Error. Biji method try karo.")
+                }
+            }
+        }, {}, { stats ->
+            if (!isCancelledByUser && isTrim) {
+                val curSec = stats.time / 1000.0
+                val pct = ((curSec / durSec) * 100).toInt().coerceIn(0, 99)
+                scope.launch(Dispatchers.Main) {
+                    progressBar.progress = pct
+                    tvStatus.text = "FFmpegKit Trim: $pct%"
+                    showNotification("TeleTrim (FFmpegKit)", "Trimming: $pct%", pct, true)
+                }
+            }
+        })
+    }
+
+    // ==================== METHOD 3: ANDROID NATIVE (MediaExtractor + MediaMuxer) ====================
+    private fun runNativeExtractorMethod(url: String, isTrim: Boolean, format: String, startStr: String, endStr: String) {
+        val fileName = "${if (isTrim) "NativeTrim" else "NativeAudio"}_${System.currentTimeMillis()}.$format"
+        val outFile = File(cacheDir, fileName)
+        if (outFile.exists()) outFile.delete()
+        currentPartFile = outFile
+
+        tvStatus.text = "Android Native Engine chalu chhe..."
+        showNotification("TeleTrim (Native)", "Processing chalu chhe...", 0, true)
+
+        activeJob = scope.launch(Dispatchers.IO) {
+            val extractor = MediaExtractor()
+            var muxer: MediaMuxer? = null
+            try {
+                extractor.setDataSource(url, emptyMap())
+                muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+                val trackMap = HashMap<Int, Int>()
+                var totalDurationUs = 0L
+
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                    val isAudio = mime.startsWith("audio/")
+                    val isVideo = mime.startsWith("video/")
+
+                    if ((isTrim && (isVideo || isAudio)) || (!isTrim && isAudio)) {
+                        extractor.selectTrack(i)
+                        trackMap[i] = muxer.addTrack(fmt)
+                        if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                            totalDurationUs = maxOf(totalDurationUs, fmt.getLong(MediaFormat.KEY_DURATION))
+                        }
+                    }
+                }
+
+                if (trackMap.isEmpty()) throw IOException("Video/Audio track malya nathi.")
+
+                val startUs = if (isTrim) (parseTimeToSec(startStr) * 1_000_000).toLong() else 0L
+                val endUs = if (isTrim) (parseTimeToSec(endStr) * 1_000_000).toLong() else Long.MAX_VALUE
+                val targetDurUs = if (isTrim) (endUs - startUs).coerceAtLeast(1L) else totalDurationUs.coerceAtLeast(1L)
+
+                if (isTrim && startUs > 0) {
+                    extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                }
+
+                muxer.start()
+                val buffer = ByteBuffer.allocate(1024 * 1024)
+                val bufferInfo = MediaCodec.BufferInfo()
+                var baseTimeUs = -1L
+                var lastUi = 0L
+
+                while (!isCancelledByUser) {
+                    val trackIndex = extractor.sampleTrackIndex
+                    if (trackIndex < 0) break
+
+                    val sampleTime = extractor.sampleTime
+                    if (isTrim && sampleTime > endUs) break
+
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+
+                    if (baseTimeUs < 0) baseTimeUs = sampleTime
+                    bufferInfo.offset = 0
+                    bufferInfo.size = size
+                    bufferInfo.presentationTimeUs = (sampleTime - baseTimeUs).coerceAtLeast(0L)
+                    bufferInfo.flags = extractor.sampleFlags
+
+                    trackMap[trackIndex]?.let { muxIdx ->
+                        muxer.writeSampleData(muxIdx, buffer, bufferInfo)
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastUi > 350) {
+                        lastUi = now
+                        val pct = (((sampleTime - baseTimeUs) * 100) / targetDurUs).toInt().coerceIn(0, 99)
+                        withContext(Dispatchers.Main) {
+                            progressBar.progress = pct
+                            tvStatus.text = "Android Native: $pct%"
+                            showNotification("TeleTrim (Native)", "Processing: $pct%", pct, true)
+                        }
+                    }
+                    extractor.advance()
+                }
+
+                muxer.stop()
+                muxer.release()
+                muxer = null
+                extractor.release()
+
+                if (isCancelledByUser) {
+                    outFile.delete()
+                    return@launch
+                }
+
+                val finalSize = outFile.length()
+                val saved = saveToDownloads(outFile, fileName)
+                outFile.delete()
+                finishWithSuccess(saved, fileName, finalSize)
+
+            } catch (e: Exception) {
+                try { muxer?.release() } catch (_: Exception) {}
+                try { extractor.release() } catch (_: Exception) {}
+                outFile.delete()
+                if (!isCancelledByUser) finishWithError("Native Error: ${e.message}")
+            }
+        }
+    }
+    private suspend fun finishWithSuccess(saved: Boolean, fileName: String, sizeBytes: Long) {
+        withContext(Dispatchers.Main) {
+            progressBar.progress = 100
+            val msg = if (saved) "Complete! Downloads ma save thai:\n$fileName (${formatSize(sizeBytes)})"
+            else "File save karva ma error aavi."
+            tvStatus.text = msg
+            showNotification("TeleTrim Complete", fileName, -1, false)
+            setRunningUI(false)
+        }
+    }
+
+    private suspend fun finishWithError(errorMsg: String) {
+        withContext(Dispatchers.Main) {
+            tvStatus.text = errorMsg
+            showNotification("TeleTrim Error", errorMsg, -1, false)
+            setRunningUI(false)
         }
     }
 
     private fun cancelProcess() {
         isCancelledByUser = true
         activeJob?.cancel()
+        FFmpegKit.cancel()
+
         val jobId = currentServerJobId
         val server = getCleanServerUrl()
-
         if (!jobId.isNullOrEmpty() && server.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    val emptyBody = "".toRequestBody("text/plain".toMediaType())
-                    val req = Request.Builder().url("$server/cancel/$jobId").post(emptyBody).build()
+                    val req = Request.Builder().url("$server/cancel/$jobId")
+                        .post("".toRequestBody("text/plain".toMediaType())).build()
                     client.newCall(req).execute().close()
                 } catch (_: Exception) {}
             }
@@ -392,6 +587,7 @@ class MainActivity : AppCompatActivity() {
         currentServerJobId = null
         progressBar.progress = 0
         tvStatus.text = "Process Cancel kari devama aavyu."
+        showNotification("TeleTrim Cancelled", "Download cancel thayu.", -1, false)
         setRunningUI(false)
     }
 
@@ -411,8 +607,7 @@ class MainActivity : AppCompatActivity() {
                     put(MediaStore.Downloads.MIME_TYPE, mime)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
-                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return false
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
                 contentResolver.openOutputStream(uri)?.use { out ->
                     FileInputStream(sourceFile).use { input -> input.copyTo(out) }
                 }
@@ -449,20 +644,8 @@ class MainActivity : AppCompatActivity() {
     private fun formatSize(bytes: Long): String {
         if (bytes <= 0) return "0 MB"
         val mb = bytes / (1024.0 * 1024.0)
-        return if (mb >= 1024.0) {
-            String.format(Locale.US, "%.2f GB", mb / 1024.0)
-        } else {
-            String.format(Locale.US, "%.1f MB", mb)
-        }
-    }
-
-    private fun formatDuration(sec: Double): String {
-        val total = sec.toLong()
-        val h = total / 3600
-        val m = (total % 3600) / 60
-        val s = total % 60
-        return if (h > 0) String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
-        else String.format(Locale.US, "%02d:%02d", m, s)
+        return if (mb >= 1024.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
+        else String.format(Locale.US, "%.1f MB", mb)
     }
 
     override fun onDestroy() {
