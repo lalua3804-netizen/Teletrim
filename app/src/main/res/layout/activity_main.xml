@@ -12,23 +12,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Server URL (Hugging Face Direct URL):"
-            android:textSize="14sp"
-            android:textStyle="bold" />
-
-        <EditText
-            android:id="@+id/etServerUrl"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="https://name-teletrim-server.hf.space"
-            android:inputType="textUri"
-            android:minHeight="48dp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="Telegram Direct Video Link:"
+            android:text="1. Telegram Direct Video Link:"
             android:textSize="14sp"
             android:textStyle="bold" />
 
@@ -40,28 +24,18 @@
             android:inputType="textUri"
             android:minHeight="48dp" />
 
-        <Button
-            android:id="@+id/btnCheckInfo"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Link Check Karo &amp; Data Estimate Jovo" />
-
         <TextView
-            android:id="@+id/tvEstimate"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="#1A888888"
-            android:padding="10dp"
-            android:text="Link paste kari ne Check par tap karo."
-            android:textSize="13sp" />
+            android:layout_marginTop="12dp"
+            android:text="2. Kaam Pasand Karo:"
+            android:textSize="14sp"
+            android:textStyle="bold" />
 
         <RadioGroup
             android:id="@+id/rgMode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
             android:orientation="horizontal">
 
             <RadioButton
@@ -80,24 +54,11 @@
                 android:text="Full Audio" />
         </RadioGroup>
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="Format Pasand Karo:"
-            android:textSize="14sp"
-            android:textStyle="bold" />
-
-        <Spinner
-            android:id="@+id/spinnerFormat"
-            android:layout_width="match_parent"
-            android:layout_height="48dp" />
-
         <LinearLayout
             android:id="@+id/layoutTrimTimes"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal">
 
             <EditText
@@ -119,6 +80,71 @@
                 android:minHeight="48dp" />
         </LinearLayout>
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="3. Download / Processing Method Pasand Karo:"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spinnerMethod"
+            android:layout_width="match_parent"
+            android:layout_height="48dp" />
+
+        <LinearLayout
+            android:id="@+id/layoutServerBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Hugging Face Server URL:"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/etServerUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="https://name-teletrim-server.hf.space"
+                android:inputType="textUri"
+                android:minHeight="48dp" />
+
+            <Button
+                android:id="@+id/btnCheckInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Data Estimate Check Karo (Server)" />
+
+            <TextView
+                android:id="@+id/tvEstimate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="#1A888888"
+                android:padding="8dp"
+                android:text="Estimate jova mate Check par tap karo."
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="4. Format Pasand Karo:"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spinnerFormat"
+            android:layout_width="match_parent"
+            android:layout_height="48dp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -131,7 +157,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:text="Start Process" />
+                android:text="Start Download" />
 
             <Button
                 android:id="@+id/btnCancel"
