@@ -80,7 +80,6 @@ class MainActivity : AppCompatActivity() {
         private const val CHANNEL_ID = "teletrim_progress_channel"
         private const val NOTIF_ID = 101
     }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -129,6 +128,7 @@ class MainActivity : AppCompatActivity() {
         btnStart.setOnClickListener { startProcess() }
         btnCancel.setOnClickListener { cancelProcess() }
     }
+
     private fun updateFormatSpinner() {
         val isTrim = rbTrim.isChecked
         val methodIdx = spinnerMethod.selectedItemPosition
@@ -180,7 +180,6 @@ class MainActivity : AppCompatActivity() {
         }
         nm.notify(NOTIF_ID, builder.build())
     }
-
     private fun getCleanServerUrl(): String {
         val url = etServerUrl.text.toString().trim().trimEnd('/')
         if (url.isNotEmpty()) {
@@ -455,7 +454,8 @@ class MainActivity : AppCompatActivity() {
             var muxer: MediaMuxer? = null
             try {
                 extractor.setDataSource(url, emptyMap())
-                muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                val localMuxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                muxer = localMuxer
 
                 val trackMap = HashMap<Int, Int>()
                 var totalDurationUs = 0L
@@ -468,7 +468,7 @@ class MainActivity : AppCompatActivity() {
 
                     if ((isTrim && (isVideo || isAudio)) || (!isTrim && isAudio)) {
                         extractor.selectTrack(i)
-                        trackMap[i] = muxer.addTrack(fmt)
+                        trackMap[i] = localMuxer.addTrack(fmt)
                         if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
                             totalDurationUs = maxOf(totalDurationUs, fmt.getLong(MediaFormat.KEY_DURATION))
                         }
@@ -485,7 +485,7 @@ class MainActivity : AppCompatActivity() {
                     extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 }
 
-                muxer.start()
+                localMuxer.start()
                 val buffer = ByteBuffer.allocate(1024 * 1024)
                 val bufferInfo = MediaCodec.BufferInfo()
                 var baseTimeUs = -1L
@@ -508,7 +508,7 @@ class MainActivity : AppCompatActivity() {
                     bufferInfo.flags = extractor.sampleFlags
 
                     trackMap[trackIndex]?.let { muxIdx ->
-                        muxer.writeSampleData(muxIdx, buffer, bufferInfo)
+                        localMuxer.writeSampleData(muxIdx, buffer, bufferInfo)
                     }
 
                     val now = System.currentTimeMillis()
@@ -524,8 +524,8 @@ class MainActivity : AppCompatActivity() {
                     extractor.advance()
                 }
 
-                muxer.stop()
-                muxer.release()
+                localMuxer.stop()
+                localMuxer.release()
                 muxer = null
                 extractor.release()
 
