@@ -110,7 +110,7 @@ class SectionActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 if (totalVideoSeconds <= 0) {
                     tvStatus.text = "Video ni length mali nahi. Link check karo."
-                    return@launch
+                    return@withContext
                 }
                 tvStatus.text = "Full Video: ${formatHms(totalVideoSeconds)} — Upar mathi koi 1 section (20%–100%) pasand karo."
                 buildFivePercentButtons()
