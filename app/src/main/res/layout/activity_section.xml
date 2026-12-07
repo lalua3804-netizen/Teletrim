@@ -11,13 +11,19 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
+        <ImageView
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:src="@drawable/ic_teletrim_logo" />
+
         <TextView
-            android:id="@+id/tvSectionStatus"
+            android:id="@+id/tvSectionHeader"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:text="Video length check thai rahi chhe..."
-            android:textSize="13sp"
+            android:text="Section"
+            android:textSize="17sp"
             android:textStyle="bold" />
 
         <Button
@@ -28,6 +34,28 @@
             android:text="Stop"
             android:visibility="gone" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvSectionStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="Video length check thai rahi chhe..."
+        android:textSize="13sp" />
+
+    <!-- 5 Percentage Sections (0-20%, 40%, 60%, 80%, 100%) -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/layoutPercentTabs"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerGrid"
