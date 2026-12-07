@@ -9,6 +9,28 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
+        <!-- Top Header with Small Telegram + Download Icon -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:src="@drawable/ic_teletrim_logo" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:text="TeleTrim"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -67,8 +89,11 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:hint="Start (00:10)"
-                android:minHeight="48dp" />
+                android:clickable="true"
+                android:focusable="false"
+                android:hint="Start (00:00:00)"
+                android:minHeight="48dp"
+                android:text="00:00:00" />
 
             <EditText
                 android:id="@+id/etEnd"
@@ -76,8 +101,11 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:hint="End (01:00)"
-                android:minHeight="48dp" />
+                android:clickable="true"
+                android:focusable="false"
+                android:hint="End (00:01:00)"
+                android:minHeight="48dp"
+                android:text="00:01:00" />
         </LinearLayout>
 
         <TextView
