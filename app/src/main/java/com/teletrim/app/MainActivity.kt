@@ -5,12 +5,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.View
+import android.view.animation.OvershootInterpolator
 import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -73,12 +77,67 @@ class MainActivity : AppCompatActivity() {
 
         updateFormatSpinner()
 
+        etStart.setOnClickListener { showSpringWheelTimePicker("Set Start Time", etStart) }
+        etEnd.setOnClickListener { showSpringWheelTimePicker("Set End Time", etEnd) }
+
         btnStart.setOnClickListener { startBackgroundProcess() }
         btnCancel.setOnClickListener { cancelBackgroundProcess() }
         btnPhotoSection.setOnClickListener { openSection(isPhotoSection = true) }
         btnVideoSection.setOnClickListener { openSection(isPhotoSection = false) }
 
         observeServiceState()
+    }
+
+    private fun showSpringWheelTimePicker(title: String, targetEdit: EditText) {
+        val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_time_picker, null)
+        val tvTitle = dialogView.findViewById<TextView>(R.id.tvPickerTitle)
+        val npHour = dialogView.findViewById<NumberPicker>(R.id.npHour)
+        val npMin = dialogView.findViewById<NumberPicker>(R.id.npMinute)
+        val npSec = dialogView.findViewById<NumberPicker>(R.id.npSecond)
+        val btnCancelDlg = dialogView.findViewById<Button>(R.id.btnPickerCancel)
+        val btnConfirmDlg = dialogView.findViewById<Button>(R.id.btnPickerConfirm)
+
+        tvTitle.text = title
+        npHour.minValue = 0; npHour.maxValue = 23
+        npMin.minValue = 0; npMin.maxValue = 59
+        npSec.minValue = 0; npSec.maxValue = 59
+
+        val parts = targetEdit.text.toString().trim().split(":").mapNotNull { it.toIntOrNull() }
+        if (parts.size == 3) {
+            npHour.value = parts[0].coerceIn(0, 23)
+            npMin.value = parts[1].coerceIn(0, 59)
+            npSec.value = parts[2].coerceIn(0, 59)
+        } else if (parts.size == 2) {
+            npHour.value = 0
+            npMin.value = parts[0].coerceIn(0, 59)
+            npSec.value = parts[1].coerceIn(0, 59)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(dialogView)
+            .create()
+
+        dialog.setOnShowListener {
+            dialogView.scaleX = 0.78f
+            dialogView.scaleY = 0.78f
+            dialogView.alpha = 0f
+            dialogView.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(360)
+                .setInterpolator(OvershootInterpolator(1.5f))
+                .start()
+        }
+
+        btnCancelDlg.setOnClickListener { dialog.dismiss() }
+        btnConfirmDlg.setOnClickListener {
+            val formatted = String.format(Locale.US, "%02d:%02d:%02d", npHour.value, npMin.value, npSec.value)
+            targetEdit.setText(formatted)
+            dialog.dismiss()
+        }
+
+        dialog.show()
     }
 
     private fun openSection(isPhotoSection: Boolean) {
@@ -123,8 +182,8 @@ class MainActivity : AppCompatActivity() {
         val isTrim = rbTrim.isChecked
         val methodIdx = spinnerMethod.selectedItemPosition
         val format = spinnerFormat.selectedItem.toString()
-        val startStr = etStart.text.toString().trim().ifEmpty { "00:00" }
-        val endStr = etEnd.text.toString().trim().ifEmpty { "00:30" }
+        val startStr = etStart.text.toString().trim().ifEmpty { "00:00:00" }
+        val endStr = etEnd.text.toString().trim().ifEmpty { "00:01:00" }
 
         if (url.isEmpty()) {
             tvStatus.text = "Pehla Telegram Video Link paste karo."
