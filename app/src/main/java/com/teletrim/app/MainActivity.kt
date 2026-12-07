@@ -24,6 +24,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerFormat: Spinner
     private lateinit var btnStart: Button
     private lateinit var btnCancel: Button
+    private lateinit var btnPhotoSection: Button
+    private lateinit var btnVideoSection: Button
     private lateinit var progressBar: ProgressBar
     private lateinit var tvStatus: TextView
 
@@ -50,6 +52,8 @@ class MainActivity : AppCompatActivity() {
         spinnerFormat = findViewById(R.id.spinnerFormat)
         btnStart = findViewById(R.id.btnStart)
         btnCancel = findViewById(R.id.btnCancel)
+        btnPhotoSection = findViewById(R.id.btnPhotoSection)
+        btnVideoSection = findViewById(R.id.btnVideoSection)
         progressBar = findViewById(R.id.progressBar)
         tvStatus = findViewById(R.id.tvStatus)
 
@@ -71,8 +75,24 @@ class MainActivity : AppCompatActivity() {
 
         btnStart.setOnClickListener { startBackgroundProcess() }
         btnCancel.setOnClickListener { cancelBackgroundProcess() }
+        btnPhotoSection.setOnClickListener { openSection(isPhotoSection = true) }
+        btnVideoSection.setOnClickListener { openSection(isPhotoSection = false) }
 
         observeServiceState()
+    }
+
+    private fun openSection(isPhotoSection: Boolean) {
+        val url = etUrl.text.toString().trim()
+        if (url.isEmpty()) {
+            tvStatus.text = "Pehla Telegram Video Link paste karo."
+            return
+        }
+        val intent = Intent(this, SectionActivity::class.java).apply {
+            putExtra(SectionActivity.EXTRA_URL, url)
+            putExtra(SectionActivity.EXTRA_IS_PHOTO, isPhotoSection)
+            putExtra(SectionActivity.EXTRA_METHOD, spinnerMethod.selectedItemPosition)
+        }
+        startActivity(intent)
     }
 
     private fun observeServiceState() {
