@@ -75,6 +75,34 @@
             android:inputType="textUri"
             android:minHeight="48dp" />
 
+        <!-- Link ni niche Gol Gol Buffering Chakkar & Video Length Info -->
+        <LinearLayout
+            android:id="@+id/layoutLinkLoader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:id="@+id/pbLinkSpinner"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:indeterminate="true" />
+
+            <TextView
+                android:id="@+id/tvLinkDurationInfo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Video length check thai rahi chhe..."
+                android:textColor="#26A69A"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
