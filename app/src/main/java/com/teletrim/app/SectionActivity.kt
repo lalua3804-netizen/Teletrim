@@ -1,38 +1,28 @@
 package com.teletrim.app
 
-import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
-import android.media.MediaMuxer
+import android.media.*
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.provider.MediaStore
-import android.view.Gravity
-import android.view.LayoutInflater
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
+import android.view.*
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 
 data class SectionItem(
-    val minuteIndex: Int,
     val targetSec: Int,
     val labelTime: String,
     val startStr: String,
@@ -47,6 +37,10 @@ class SectionActivity : AppCompatActivity() {
         const val EXTRA_IS_PHOTO = "extra_is_photo"
         const val EXTRA_METHOD = "extra_method"
     }
+
+    private lateinit var layoutTopQueue: LinearLayout
+    private lateinit var pbTopSection: ProgressBar
+    private lateinit var tvTopQueueSection: TextView
 
     private lateinit var tvHeader: TextView
     private lateinit var tvStatus: TextView
@@ -75,6 +69,10 @@ class SectionActivity : AppCompatActivity() {
         isPhotoSection = intent.getBooleanExtra(EXTRA_IS_PHOTO, true)
         selectedMethod = intent.getIntExtra(EXTRA_METHOD, 0)
 
+        layoutTopQueue = findViewById(R.id.layoutTopQueueSection)
+        pbTopSection = findViewById(R.id.pbTopSection)
+        tvTopQueueSection = findViewById(R.id.tvTopQueueSection)
+
         tvHeader = findViewById(R.id.tvSectionHeader)
         tvStatus = findViewById(R.id.tvSectionStatus)
         btnStopLoad = findViewById(R.id.btnStopLoad)
@@ -97,7 +95,28 @@ class SectionActivity : AppCompatActivity() {
             tvStatus.text = "Loading roki devama aavyu. (${items.size} items)"
         }
 
+        observeTopQueue()
         fetchDurationAndBuildTabs()
+    }
+
+    private fun observeTopQueue() {
+        scope.launch {
+            TeleTrimService.uiState.collect { state ->
+                if (state.isRunning && state.queueLines.isNotEmpty()) {
+                    layoutTopQueue.visibility = View.VISIBLE
+                    pbTopSection.progress = state.progress
+                    tvTopQueueSection.text = state.queueLines.joinToString("\n")
+                } else {
+                    layoutTopQueue.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun clearItemsMemory() {
+        items.forEach { it.bitmap?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() } }
+        items.clear()
+        adapter.notifyDataSetChanged()
     }
 
     private fun fetchDurationAndBuildTabs() {
@@ -105,13 +124,10 @@ class SectionActivity : AppCompatActivity() {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(videoUrl, HashMap())
-                val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                val durationMs = durStr?.toLongOrNull() ?: 0L
-                totalVideoSeconds = (durationMs / 1000L).toInt()
+                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                totalVideoSeconds = (durMs / 1000L).toInt()
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    tvStatus.text = "Error: ${e.message}"
-                }
+                withContext(Dispatchers.Main) { tvStatus.text = "Error: ${e.message}" }
                 return@launch
             } finally {
                 try { retriever.release() } catch (_: Exception) {}
@@ -122,7 +138,7 @@ class SectionActivity : AppCompatActivity() {
                     tvStatus.text = "Video ni length mali nahi. Link check karo."
                     return@withContext
                 }
-                tvStatus.text = "Full Video: ${formatHms(totalVideoSeconds)} — Upar mathi 1 section pasand karo."
+                tvStatus.text = "Full Video: ${formatHms(totalVideoSeconds)} — Section pasand karo."
                 buildFivePercentButtons()
             }
         }
@@ -133,193 +149,170 @@ class SectionActivity : AppCompatActivity() {
         val badges = listOf("1️⃣ 0-20%", "2️⃣ 40%", "3️⃣ 60%", "4️⃣ 80%", "5️⃣ 100%")
 
         for (i in 0 until 5) {
-            val rangeStart = (totalVideoSeconds * i) / 5
-            val rangeEnd = (totalVideoSeconds * (i + 1)) / 5
-            val btnText = "${badges[i]}\n(${formatHms(rangeStart)} -${formatHms(rangeEnd)})"
-
+            val startSec = (totalVideoSeconds * i) / 5
+            val endSec = (totalVideoSeconds * (i + 1)) / 5
             val btn = Button(this).apply {
-                text = btnText
+                text = "${badges[i]}\n(${formatHms(startSec)} - ${formatHms(endSec)})"
                 isAllCaps = false
                 textSize = 11f
                 setPadding(20, 10, 20, 10)
-                val lp = LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-                lp.setMargins(6, 4, 6, 4)
-                layoutParams = lp
-                setOnClickListener {
-                    loadRangeLowQualityThumbnails(rangeStart, rangeEnd, badges[i])
-                }
+                ).apply { setMargins(6, 4, 6, 4) }
+                setOnClickListener { loadFastLowResThumbnails(startSec, endSec, badges[i]) }
             }
             layoutPercentTabs.addView(btn)
         }
     }
-    // Ultra low-quality thumbnails (160x90) -> scene olkhay ane data khub ocho vapray
-    private fun loadRangeLowQualityThumbnails(rangeStartSec: Int, rangeEndSec: Int, labelBadge: String) {
+    // 4 Parallel Workers -> ~2-4 second ma ultra low-res (128x72) thumbnails load thay
+    private fun loadFastLowResThumbnails(rangeStartSec: Int, rangeEndSec: Int, labelBadge: String) {
         isStopped = true
         loadJob?.cancel()
+        clearItemsMemory()
 
-        items.clear()
-        adapter.notifyDataSetChanged()
         isStopped = false
         btnStopLoad.visibility = View.VISIBLE
 
+        val targets = ArrayList<Int>()
         val startMin = rangeStartSec / 60
         val endMin = rangeEndSec / 60
-        val expectedCount = (endMin - startMin + 1).coerceAtLeast(1)
+        for (min in startMin..endMin) {
+            if (isPhotoSection) {
+                val s = min * 60 + 1
+                if (s in rangeStartSec..rangeEndSec && s <= totalVideoSeconds) targets.add(s)
+            } else {
+                val s = min * 60
+                if (s >= rangeStartSec && s < rangeEndSec && s < totalVideoSeconds) targets.add(s)
+            }
+        }
 
-        tvStatus.text = "$labelBadge low-data thumbnails load thay chhe (0 / $expectedCount)..."
+        targets.forEach { tSec ->
+            if (isPhotoSection) {
+                val lbl = formatHms(tSec)
+                items.add(SectionItem(tSec, lbl, lbl, lbl, null))
+            } else {
+                val eSec = minOf(tSec + 10, totalVideoSeconds)
+                items.add(SectionItem(tSec, formatHms(eSec), formatHms(tSec), formatHms(eSec), null))
+            }
+        }
+        adapter.notifyDataSetChanged()
+        tvStatus.text = "$labelBadge: Fast loading (${items.size} thumbnails)..."
 
+        val startTimeMs = System.currentTimeMillis()
         loadJob = scope.launch(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(videoUrl, HashMap())
+            val semaphore = Semaphore(4)
+            var loadedCount = 0
 
-                for (min in startMin..endMin) {
-                    if (isStopped || !isActive) break
+            coroutineScope {
+                items.mapIndexed { index, item ->
+                    async {
+                        semaphore.withPermit {
+                            if (isStopped || !isActive) return@withPermit
+                            val thumbSec = if (isPhotoSection) item.targetSec else minOf(item.targetSec + 1, totalVideoSeconds)
+                            val retriever = MediaMetadataRetriever()
+                            val bmp = try {
+                                retriever.setDataSource(videoUrl, HashMap())
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                    retriever.getScaledFrameAtTime(thumbSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 128, 72)
+                                } else {
+                                    retriever.getFrameAtTime(thumbSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                }
+                            } catch (_: Exception) { null }
+                            finally { try { retriever.release() } catch (_: Exception) {} }
 
-                    val targetSec = if (isPhotoSection) {
-                        val s = min * 60 + 1
-                        if (s < rangeStartSec || s > rangeEndSec || s > totalVideoSeconds) continue
-                        s
-                    } else {
-                        val s = min * 60
-                        if (s < rangeStartSec || s >= rangeEndSec || s >= totalVideoSeconds) continue
-                        s
-                    }
-
-                    val thumbSec = if (isPhotoSection) targetSec else minOf(targetSec + 1, totalVideoSeconds)
-                    val lowBmp = try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(
-                                thumbSec * 1_000_000L,
-                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                160,
-                                90
-                            )
-                        } else {
-                            retriever.getFrameAtTime(thumbSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            if (!isStopped && bmp != null) {
+                                item.bitmap = bmp
+                                withContext(Dispatchers.Main) {
+                                    loadedCount++
+                                    adapter.notifyItemChanged(index)
+                                    tvStatus.text = "$labelBadge: $loadedCount / ${items.size} loaded"
+                                }
+                            }
                         }
-                    } catch (_: Exception) {
-                        null
                     }
+                }.awaitAll()
+            }
 
-                    val newItem = if (isPhotoSection) {
-                        val lbl = formatHms(targetSec)
-                        SectionItem(min, targetSec, lbl, lbl, lbl, lowBmp)
-                    } else {
-                        val endSec = minOf(targetSec + 10, totalVideoSeconds)
-                        SectionItem(min, targetSec, formatHms(endSec), formatHms(targetSec), formatHms(endSec), lowBmp)
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        items.add(newItem)
-                        adapter.notifyItemInserted(items.size - 1)
-                        tvStatus.text = "$labelBadge: ${items.size} loaded (Tap to Preview)"
-                    }
+            withContext(Dispatchers.Main) {
+                btnStopLoad.visibility = View.GONE
+                if (!isStopped) {
+                    val secTaken = ((System.currentTimeMillis() - startTimeMs) / 1000.0)
+                    tvStatus.text = String.format(Locale.US, "$labelBadge Ready (%.1fs) — Tap karo Preview mate.", secTaken)
                 }
-
-                withContext(Dispatchers.Main) {
-                    btnStopLoad.visibility = View.GONE
-                    if (!isStopped) {
-                        tvStatus.text = "$labelBadge Ready! (${items.size} items) — Tap karo Original Preview mate."
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    tvStatus.text = "Error: ${e.message}"
-                    btnStopLoad.visibility = View.GONE
-                }
-            } finally {
-                try { retriever.release() } catch (_: Exception) {}
             }
         }
     }
 
-    // ==================== 🖼️ PHOTO PREVIEW (ORIGINAL QUALITY ON TAP) ====================
+    // ==================== 🖼️ PHOTO PREVIEW (0 EXTRA DATA ON DOWNLOAD) ====================
     private fun showPhotoPreviewDialog(item: SectionItem) {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(24, 24, 24, 16)
         }
-
         val iv = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 600)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 580)
             scaleType = ImageView.ScaleType.FIT_CENTER
             if (item.bitmap != null) setImageBitmap(item.bitmap)
         }
-
         val progress = ProgressBar(this)
         val tvInfo = TextView(this).apply {
-            text = "Original quality screenshot load thai rahyo chhe (${item.labelTime})..."
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 12)
+            text = "Original quality load thay chhe (${item.labelTime})..."
+            textSize = 13f; gravity = Gravity.CENTER; setPadding(0, 12, 0, 12)
         }
-
         val btnDownload = ImageButton(this).apply {
             setImageResource(android.R.drawable.stat_sys_download)
             setBackgroundColor(0xFF00796B.toInt())
             setPadding(40, 20, 40, 20)
-            isEnabled = false
-            alpha = 0.5f
+            isEnabled = false; alpha = 0.5f
         }
+        container.addView(iv); container.addView(progress); container.addView(tvInfo); container.addView(btnDownload)
 
-        container.addView(iv)
-        container.addView(progress)
-        container.addView(tvInfo)
-        container.addView(btnDownload)
+        var fullBitmap: Bitmap? = null
+        var handedOff = false
+        val dialog = AlertDialog.Builder(this).setView(container).setNegativeButton("Close", null).create()
 
-        var originalBitmap: Bitmap? = null
-        val dialog = AlertDialog.Builder(this)
-            .setView(container)
-            .setNegativeButton("Close", null)
-            .create()
-
-        val fetchJob = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
-            val fullBmp = try {
+            val bmp = try {
                 retriever.setDataSource(videoUrl, HashMap())
-                retriever.getFrameAtTime(
-                    item.targetSec * 1_000_000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                )
-            } catch (_: Exception) {
-                null
-            } finally {
-                try { retriever.release() } catch (_: Exception) {}
-            }
+                retriever.getFrameAtTime(item.targetSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } catch (_: Exception) { null }
+            finally { try { retriever.release() } catch (_: Exception) {} }
 
             withContext(Dispatchers.Main) {
                 progress.visibility = View.GONE
-                if (fullBmp != null) {
-                    originalBitmap = fullBmp
-                    iv.setImageBitmap(fullBmp)
+                if (bmp != null) {
+                    fullBitmap = bmp
+                    iv.setImageBitmap(bmp)
                     tvInfo.text = "Original Quality Ready (${item.labelTime})"
-                    btnDownload.isEnabled = true
-                    btnDownload.alpha = 1f
+                    btnDownload.isEnabled = true; btnDownload.alpha = 1f
                 } else {
-                    originalBitmap = item.bitmap
-                    tvInfo.text = "Thumbnail Ready (${item.labelTime})"
-                    btnDownload.isEnabled = item.bitmap != null
-                    btnDownload.alpha = 1f
+                    tvInfo.text = "Load error. Fari try karo."
                 }
             }
         }
 
         btnDownload.setOnClickListener {
-            originalBitmap?.let { bmp ->
-                savePhotoToDownloads(bmp, item.labelTime)
-                dialog.dismiss()
-            }
+            val bmp = fullBitmap ?: return@setOnClickListener
+            handedOff = true
+            TeleTrimService.pendingPhotoBitmap = bmp
+            val fileName = "Shot_${item.labelTime.replace(":", "-")}_${System.currentTimeMillis()}.jpg"
+            ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
+                action = TeleTrimService.ACTION_SAVE_CACHED_PHOTO
+                putExtra(TeleTrimService.EXTRA_FILE_NAME, fileName)
+            })
+            dialog.dismiss()
         }
 
-        dialog.setOnDismissListener { fetchJob.cancel() }
+        dialog.setOnDismissListener {
+            job.cancel()
+            if (!handedOff) fullBitmap?.let { if (!it.isRecycled) it.recycle() }
+        }
         dialog.show()
     }
-    // ==================== 📽️ VIDEO PREVIEW (10s CLIP + IN-APP PLAYER + FULL/HALF SCREEN) ====================
+    // ==================== 📽️ VIDEO PREVIEW + IN-APP PLAYER (0 EXTRA DATA ON DOWNLOAD) ====================
     private fun showVideoPlayerPreviewDialog(item: SectionItem) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -327,179 +320,102 @@ class SectionActivity : AppCompatActivity() {
             setBackgroundColor(0xFF121212.toInt())
             setPadding(16, 16, 16, 16)
         }
-
         val playerFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 560)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 540)
             setBackgroundColor(0xFF000000.toInt())
         }
-
         val videoView = VideoView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
-            )
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER)
         }
-
         val progress = ProgressBar(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
-
-        playerFrame.addView(videoView)
-        playerFrame.addView(progress)
+        playerFrame.addView(videoView); playerFrame.addView(progress)
 
         val tvInfo = TextView(this).apply {
-            text = "10s Clip (${item.startStr} → ${item.endStr}) load thai rahi chhe..."
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 12)
+            text = "10s Clip (${item.startStr} → ${item.endStr}) load thay chhe..."
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 13f; gravity = Gravity.CENTER; setPadding(0, 12, 0, 12)
         }
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val btnScreen = Button(this).apply {
+            text = "⛶ Full Screen"; isAllCaps = false; setBackgroundColor(0xFF455A64.toInt()); setTextColor(0xFFFFFFFF.toInt())
         }
-
-        val btnScreenToggle = Button(this).apply {
-            text = "⛶ Full Screen"
-            isAllCaps = false
-            setBackgroundColor(0xFF455A64.toInt())
-            setTextColor(0xFFFFFFFF.toInt())
-        }
-
         val btnDownload = ImageButton(this).apply {
-            setImageResource(android.R.drawable.stat_sys_download)
-            setBackgroundColor(0xFF1976D2.toInt())
-            setPadding(36, 18, 36, 18)
-            isEnabled = false
-            alpha = 0.5f
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.marginStart = 20
-            layoutParams = lp
+            setImageResource(android.R.drawable.stat_sys_download); setBackgroundColor(0xFF1976D2.toInt())
+            setPadding(36, 18, 36, 18); isEnabled = false; alpha = 0.5f
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 18 }
         }
-
         val btnClose = Button(this).apply {
-            text = "Close"
-            isAllCaps = false
-            setBackgroundColor(0xFFD32F2F.toInt())
-            setTextColor(0xFFFFFFFF.toInt())
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.marginStart = 20
-            layoutParams = lp
+            text = "Close"; isAllCaps = false; setBackgroundColor(0xFFD32F2F.toInt()); setTextColor(0xFFFFFFFF.toInt())
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 18 }
         }
+        btnRow.addView(btnScreen); btnRow.addView(btnDownload); btnRow.addView(btnClose)
+        root.addView(playerFrame); root.addView(tvInfo); root.addView(btnRow)
 
-        btnRow.addView(btnScreenToggle)
-        btnRow.addView(btnDownload)
-        btnRow.addView(btnClose)
-
-        root.addView(playerFrame)
-        root.addView(tvInfo)
-        root.addView(btnRow)
-
-        val dialog = AlertDialog.Builder(this)
-            .setView(root)
-            .create()
-
-        var isFullScreen = false
-        btnScreenToggle.setOnClickListener {
-            isFullScreen = !isFullScreen
-            if (isFullScreen) {
-                btnScreenToggle.text = "🗗 Half Screen"
-                dialog.window?.setLayout(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT
-                )
-                playerFrame.layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
+        val dialog = AlertDialog.Builder(this).setView(root).create()
+        var isFull = false
+        btnScreen.setOnClickListener {
+            isFull = !isFull
+            if (isFull) {
+                btnScreen.text = "🗗 Half Screen"
+                dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                playerFrame.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             } else {
-                btnScreenToggle.text = "⛶ Full Screen"
-                dialog.window?.setLayout(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT
-                )
-                playerFrame.layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    560
-                )
+                btnScreen.text = "⛶ Full Screen"
+                dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+                playerFrame.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 540)
             }
         }
 
-        val tempClipFile = File(cacheDir, "PreviewClip_${System.currentTimeMillis()}.mp4")
+        val tempClip = File(cacheDir, "Preview_${System.currentTimeMillis()}.mp4")
         var clipReady = false
+        var handedOff = false
 
         val clipJob = scope.launch(Dispatchers.IO) {
-            val ok = trimTenSecondToCache(item.targetSec, minOf(item.targetSec + 10, totalVideoSeconds), tempClipFile)
+            val ok = trimTenSecToCache(item.targetSec, minOf(item.targetSec + 10, totalVideoSeconds), tempClip)
             withContext(Dispatchers.Main) {
                 progress.visibility = View.GONE
-                if (ok && tempClipFile.exists() && tempClipFile.length() > 1024L) {
+                if (ok && tempClip.exists() && tempClip.length() > 1024L) {
                     clipReady = true
                     tvInfo.text = "Playing: ${item.startStr} → ${item.endStr} (Original Quality)"
-                    btnDownload.isEnabled = true
-                    btnDownload.alpha = 1f
-
-                    val mc = MediaController(this@SectionActivity)
-                    mc.setAnchorView(videoView)
+                    btnDownload.isEnabled = true; btnDownload.alpha = 1f
+                    val mc = MediaController(this@SectionActivity).apply { setAnchorView(videoView) }
                     videoView.setMediaController(mc)
-                    videoView.setVideoURI(Uri.fromFile(tempClipFile))
-                    videoView.setOnPreparedListener { mp ->
-                        mp.isLooping = true
-                        videoView.start()
-                    }
+                    videoView.setVideoURI(Uri.fromFile(tempClip))
+                    videoView.setOnPreparedListener { mp -> mp.isLooping = true; videoView.start() }
                 } else {
-                    tvInfo.text = "Clip load karva ma error aavi. Biji method try karo."
+                    tvInfo.text = "Clip load error. Biji method try karo."
                 }
             }
         }
 
         btnDownload.setOnClickListener {
             if (!clipReady) return@setOnClickListener
+            handedOff = true
+            try { videoView.stopPlayback() } catch (_: Exception) {}
             val outName = "Clip_${item.startStr.replace(":", "-")}_to_${item.endStr.replace(":", "-")}.mp4"
-            scope.launch(Dispatchers.IO) {
-                val saved = saveVideoFileToDownloads(tempClipFile, outName)
-                withContext(Dispatchers.Main) {
-                    if (saved) {
-                        Toast.makeText(this@SectionActivity, "Downloads ma save thai: $outName", Toast.LENGTH_SHORT).show()
-                        SoundPlayer.playSuccessSound(applicationContext)
-                    } else {
-                        Toast.makeText(this@SectionActivity, "Save karva ma error aavi.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+            ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
+                action = TeleTrimService.ACTION_SAVE_CACHED_VIDEO
+                putExtra(TeleTrimService.EXTRA_FILE_PATH, tempClip.absolutePath)
+                putExtra(TeleTrimService.EXTRA_FILE_NAME, outName)
+            })
+            dialog.dismiss()
         }
 
         btnClose.setOnClickListener { dialog.dismiss() }
-
         dialog.setOnDismissListener {
             clipJob.cancel()
             try { videoView.stopPlayback() } catch (_: Exception) {}
-            if (tempClipFile.exists()) tempClipFile.delete()
+            if (!handedOff && tempClip.exists()) tempClip.delete()
         }
-
         dialog.show()
     }
-
-    private suspend fun trimTenSecondToCache(startSec: Int, endSec: Int, outFile: File): Boolean {
-        val durSec = (endSec - startSec).coerceAtLeast(1)
+    private suspend fun trimTenSecToCache(startSec: Int, endSec: Int, outFile: File): Boolean {
+        val dur = (endSec - startSec).coerceAtLeast(1)
         return if (selectedMethod == 0) {
-            val cmd = "-y -ss $startSec -i \"$videoUrl\" -t $durSec -c copy -avoid_negative_ts make_zero -movflags +faststart \"${outFile.absolutePath}\""
+            val cmd = "-y -ss $startSec -i \"$videoUrl\" -t $dur -c copy -avoid_negative_ts make_zero -movflags +faststart \"${outFile.absolutePath}\""
             val done = CompletableDeferred<Boolean>()
-            FFmpegKit.executeAsync(cmd) { session ->
-                done.complete(ReturnCode.isSuccess(session.returnCode))
-            }
+            FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
             done.await()
         } else {
             val extractor = MediaExtractor()
@@ -507,45 +423,31 @@ class SectionActivity : AppCompatActivity() {
             var started = false
             try {
                 extractor.setDataSource(videoUrl, emptyMap())
-                val localMuxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                muxer = localMuxer
-                val trackMap = HashMap<Int, Int>()
+                val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                muxer = m
+                val map = HashMap<Int, Int>()
                 for (i in 0 until extractor.trackCount) {
                     val fmt = extractor.getTrackFormat(i)
                     val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
                     if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                        extractor.selectTrack(i)
-                        trackMap[i] = localMuxer.addTrack(fmt)
+                        extractor.selectTrack(i); map[i] = m.addTrack(fmt)
                     }
                 }
-                if (trackMap.isEmpty()) return false
-                val startUs = startSec * 1_000_000L
-                val endUs = endSec * 1_000_000L
+                if (map.isEmpty()) return false
+                val startUs = startSec * 1_000_000L; val endUs = endSec * 1_000_000L
                 if (startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                localMuxer.start()
-                started = true
-                val buf = ByteBuffer.allocate(512 * 1024)
-                val info = MediaCodec.BufferInfo()
-                var baseUs = -1L
+                m.start(); started = true
+                val buf = ByteBuffer.allocate(512 * 1024); val info = MediaCodec.BufferInfo(); var baseUs = -1L
                 while (true) {
-                    val idx = extractor.sampleTrackIndex
-                    if (idx < 0) break
-                    val st = extractor.sampleTime
-                    if (st > endUs) break
-                    val sz = extractor.readSampleData(buf, 0)
-                    if (sz < 0) break
+                    val idx = extractor.sampleTrackIndex; if (idx < 0) break
+                    val st = extractor.sampleTime; if (st > endUs) break
+                    val sz = extractor.readSampleData(buf, 0); if (sz < 0) break
                     if (baseUs < 0) baseUs = st
-                    info.offset = 0
-                    info.size = sz
-                    info.presentationTimeUs = (st - baseUs).coerceAtLeast(0L)
-                    info.flags = extractor.sampleFlags
-                    trackMap[idx]?.let { localMuxer.writeSampleData(it, buf, info) }
+                    info.set(0, sz, (st - baseUs).coerceAtLeast(0L), extractor.sampleFlags)
+                    map[idx]?.let { m.writeSampleData(it, buf, info) }
                     extractor.advance()
                 }
-                localMuxer.stop()
-                started = false
-                localMuxer.release()
-                extractor.release()
+                m.stop(); started = false; m.release(); extractor.release()
                 true
             } catch (_: Exception) {
                 try { if (started) muxer?.stop() } catch (_: Exception) {}
@@ -556,85 +458,13 @@ class SectionActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveVideoFileToDownloads(sourceFile: File, fileName: String): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var uri: Uri? = null
-            return try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourceFile).use { input -> input.copyTo(out) }
-                }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                contentResolver.update(uri, values, null, null)
-                true
-            } catch (_: Exception) {
-                uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
-                false
-            }
-        } else {
-            return try {
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                sourceFile.copyTo(File(dir, fileName), overwrite = true)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-    }
-
-    private fun savePhotoToDownloads(bmp: Bitmap, labelTime: String) {
-        val fileName = "Shot_${labelTime.replace(":", "-")}_${System.currentTimeMillis()}.jpg"
-        scope.launch(Dispatchers.IO) {
-            val saved = try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                        put(MediaStore.Downloads.MIME_TYPE, "image/jpeg")
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    if (uri != null) {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                        }
-                        values.clear()
-                        values.put(MediaStore.Downloads.IS_PENDING, 0)
-                        contentResolver.update(uri, values, null, null)
-                        true
-                    } else false
-                } else {
-                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    FileOutputStream(File(dir, fileName)).use { out ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                    }
-                    true
-                }
-            } catch (_: Exception) {
-                false
-            }
-            withContext(Dispatchers.Main) {
-                val msg = if (saved) "Original Screenshot save thayo: $fileName" else "Save karva ma error aavi."
-                Toast.makeText(this@SectionActivity, msg, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun formatHms(totalSec: Int): String {
-        val h = totalSec / 3600
-        val m = (totalSec % 3600) / 60
-        val s = totalSec % 60
-        return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
-    }
+    private fun formatHms(totalSec: Int): String =
+        String.format(Locale.US, "%02d:%02d:%02d", totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
 
     override fun onDestroy() {
         super.onDestroy()
         isStopped = true
+        clearItemsMemory()
         scope.cancel()
     }
 }
@@ -652,10 +482,8 @@ class SectionGridAdapter(
         val tvBottom: TextView = v.findViewById(R.id.tvCardTimeBottom)
     }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val v = LayoutInflater.from(parent.context).inflate(R.layout.item_grid_card, parent, false)
-        return VH(v)
-    }
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+        VH(LayoutInflater.from(parent.context).inflate(R.layout.item_grid_card, parent, false))
 
     override fun getItemCount(): Int = items.size
 
@@ -669,7 +497,7 @@ class SectionGridAdapter(
             holder.tvBottom.text = "${item.startStr} → ${item.endStr}"
         }
         holder.ivThumb.visibility = View.VISIBLE
-        if (item.bitmap != null) {
+        if (item.bitmap != null && !item.bitmap!!.isRecycled) {
             holder.ivThumb.setImageBitmap(item.bitmap)
             holder.tvVideoIcon.visibility = View.GONE
         } else {
