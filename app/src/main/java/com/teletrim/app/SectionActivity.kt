@@ -1,9 +1,9 @@
 package com.teletrim.app
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.*
 import android.net.Uri
 import android.os.Bundle
 import android.view.*
@@ -20,14 +20,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.Locale
 
-data class SectionItem(
-    val targetSec: Int,
+data class InVideoItem(
+    val sec: Int,
     val labelTime: String,
-    val startStr: String,
-    val endStr: String,
     var bitmap: Bitmap? = null
 )
 
@@ -35,81 +32,69 @@ class SectionActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_URL = "extra_url"
-        const val EXTRA_IS_PHOTO = "extra_is_photo"
-        const val EXTRA_METHOD = "extra_method"
         const val EXTRA_DURATION_SEC = "extra_duration_sec"
+        const val EXTRA_AUDIO_IDX = "extra_audio_idx"
     }
 
     private lateinit var layoutTopQueue: LinearLayout
     private lateinit var pbTopSection: ProgressBar
     private lateinit var tvTopQueueSection: TextView
 
-    private lateinit var tvHeader: TextView
-    private lateinit var pbSectionSpinner: ProgressBar
+    private lateinit var btnBack: ImageButton
+    private lateinit var btnTabPhoto: Button
+    private lateinit var btnTabVideo: Button
+    private lateinit var pbSpinner: ProgressBar
     private lateinit var tvStatus: TextView
-    private lateinit var btnStopLoad: Button
-    private lateinit var layoutPercentTabs: LinearLayout
     private lateinit var recyclerGrid: RecyclerView
 
-    private val items = ArrayList<SectionItem>()
-    private lateinit var adapter: SectionGridAdapter
+    private val items = ArrayList<InVideoItem>()
+    private lateinit var adapter: InVideoGridAdapter
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var loadJob: Job? = null
-    @Volatile
-    private var isStopped = false
 
     private var videoUrl = ""
-    private var isPhotoSection = true
-    private var selectedMethod = 0
     private var totalVideoSeconds = 0
+    private var selectedAudioIdx = 0
+    private var isPhotoTab = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_section)
 
         videoUrl = intent.getStringExtra(EXTRA_URL) ?: ""
-        isPhotoSection = intent.getBooleanExtra(EXTRA_IS_PHOTO, true)
-        selectedMethod = intent.getIntExtra(EXTRA_METHOD, 0)
         totalVideoSeconds = intent.getIntExtra(EXTRA_DURATION_SEC, -1)
+        selectedAudioIdx = intent.getIntExtra(EXTRA_AUDIO_IDX, 0)
 
         layoutTopQueue = findViewById(R.id.layoutTopQueueSection)
         pbTopSection = findViewById(R.id.pbTopSection)
         tvTopQueueSection = findViewById(R.id.tvTopQueueSection)
 
-        tvHeader = findViewById(R.id.tvSectionHeader)
-        pbSectionSpinner = findViewById(R.id.pbSectionSpinner)
+        btnBack = findViewById(R.id.btnBackInVideo)
+        btnTabPhoto = findViewById(R.id.btnTabPhoto)
+        btnTabVideo = findViewById(R.id.btnTabVideo)
+        pbSpinner = findViewById(R.id.pbSectionSpinner)
         tvStatus = findViewById(R.id.tvSectionStatus)
-        btnStopLoad = findViewById(R.id.btnStopLoad)
-        layoutPercentTabs = findViewById(R.id.layoutPercentTabs)
         recyclerGrid = findViewById(R.id.recyclerGrid)
 
-        tvHeader.text = if (isPhotoSection) "🖼️ section (Screenshots)" else "📽️ section (10s Clips)"
+        btnBack.setOnClickListener { finish() }
 
         recyclerGrid.layoutManager = GridLayoutManager(this, 2)
-        adapter = SectionGridAdapter(items, isPhotoSection) { item ->
-            if (isPhotoSection) showPhotoPreviewDialog(item)
-            else showVideoPlayerPreviewDialog(item)
+        adapter = InVideoGridAdapter(items, { isPhotoTab }) { item ->
+            if (isPhotoTab) showPhotoPreviewDialog(item)
+            else showChunkVideoPlayerDialog(item)
         }
         recyclerGrid.adapter = adapter
 
-        btnStopLoad.setOnClickListener {
-            isStopped = true
-            loadJob?.cancel()
-            btnStopLoad.visibility = View.GONE
-            pbSectionSpinner.visibility = View.GONE
-            tvStatus.text = "Loading roki devama aavyu. (${items.size} items)"
-        }
+        btnTabPhoto.setOnClickListener { switchTab(photoMode = true) }
+        btnTabVideo.setOnClickListener { switchTab(photoMode = false) }
 
         observeTopQueue()
 
-        // MainActivity ma length check thai gai hoy to farithi check nahi kare!
         if (totalVideoSeconds > 0) {
-            buildFivePercentButtons()
-            val firstEnd = totalVideoSeconds / 5
-            loadFastLowResThumbnails(0, firstEnd, "1️⃣ 0-20%")
+            switchTab(photoMode = true)
         } else {
-            fetchDurationOnceAndStart()
+            fetchDurationOnce()
         }
     }
 
@@ -127,125 +112,78 @@ class SectionActivity : AppCompatActivity() {
         }
     }
 
+    private fun fetchDurationOnce() {
+        pbSpinner.visibility = View.VISIBLE
+        tvStatus.text = "Video length check thai rahi chhe..."
+        scope.launch(Dispatchers.IO) {
+            var dur = -1
+            try {
+                val d = FFprobeKit.getMediaInformation(videoUrl).mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
+                if (d > 0.0) dur = d.toInt()
+            } catch (_: Exception) {}
+            withContext(Dispatchers.Main) {
+                pbSpinner.visibility = View.GONE
+                if (dur <= 0) {
+                    tvStatus.text = "Video length mali nahi. Link check karo."
+                } else {
+                    totalVideoSeconds = dur
+                    switchTab(photoMode = true)
+                }
+            }
+        }
+    }
+
     private fun clearItemsMemory() {
-        items.forEach { it.bitmap?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() } }
+        items.forEach { it.bitmap?.let { b -> if (!b.isRecycled) b.recycle() } }
         items.clear()
         adapter.notifyDataSetChanged()
     }
-
-    private fun fetchDurationOnceAndStart() {
-        pbSectionSpinner.visibility = View.VISIBLE
-        tvStatus.text = "Video length check thai rahi chhe..."
-
-        scope.launch(Dispatchers.IO) {
-            var durSec = -1
-            try {
-                val session = FFprobeKit.getMediaInformation(videoUrl)
-                val d = session.mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
-                if (d > 0.0) durSec = d.toInt()
-            } catch (_: Exception) {}
-
-            if (durSec <= 0) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(videoUrl, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14)"))
-                    val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                    if (ms > 0L) durSec = (ms / 1000L).toInt()
-                } catch (_: Exception) {
-                } finally {
-                    try { r.release() } catch (_: Exception) {}
-                }
-            }
-
-            withContext(Dispatchers.Main) {
-                pbSectionSpinner.visibility = View.GONE
-                if (durSec <= 0) {
-                    tvStatus.text = "Video ni length mali nahi. Link check karo."
-                    return@withContext
-                }
-                totalVideoSeconds = durSec
-                buildFivePercentButtons()
-                val firstEnd = totalVideoSeconds / 5
-                loadFastLowResThumbnails(0, firstEnd, "1️⃣ 0-20%")
-            }
-        }
-    }
-
-    private fun buildFivePercentButtons() {
-        layoutPercentTabs.removeAllViews()
-        val badges = listOf("1️⃣ 0-20%", "2️⃣ 40%", "3️⃣ 60%", "4️⃣ 80%", "5️⃣ 100%")
-
-        for (i in 0 until 5) {
-            val startSec = (totalVideoSeconds * i) / 5
-            val endSec = (totalVideoSeconds * (i + 1)) / 5
-            val btn = Button(this).apply {
-                text = "${badges[i]}\n(${formatHms(startSec)} - ${formatHms(endSec)})"
-                isAllCaps = false
-                textSize = 11f
-                setPadding(20, 10, 20, 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(6, 4, 6, 4) }
-                setOnClickListener { loadFastLowResThumbnails(startSec, endSec, badges[i]) }
-            }
-            layoutPercentTabs.addView(btn)
-        }
-    }
-    // FFmpegKit Fast Keyframe Seek -> 128x72 Low-Data Thumbnails (0x80000000 error vagar)
-    private fun loadFastLowResThumbnails(rangeStartSec: Int, rangeEndSec: Int, labelBadge: String) {
-        isStopped = true
+    private fun switchTab(photoMode: Boolean) {
+        isPhotoTab = photoMode
         loadJob?.cancel()
         clearItemsMemory()
 
-        isStopped = false
-        btnStopLoad.visibility = View.VISIBLE
-        pbSectionSpinner.visibility = View.VISIBLE
+        btnTabPhoto.setBackgroundColor(if (photoMode) 0xFF2176BD.toInt() else 0xFF374151.toInt())
+        btnTabVideo.setBackgroundColor(if (!photoMode) 0xFF2176BD.toInt() else 0xFF374151.toInt())
 
-        val targets = ArrayList<Int>()
-        val startMin = rangeStartSec / 60
-        val endMin = rangeEndSec / 60
-        for (min in startMin..endMin) {
-            if (isPhotoSection) {
-                val s = min * 60 + 1
-                if (s in rangeStartSec..rangeEndSec && s <= totalVideoSeconds) targets.add(s)
-            } else {
-                val s = min * 60
-                if (s >= rangeStartSec && s < rangeEndSec && s < totalVideoSeconds) targets.add(s)
-            }
-        }
-
-        targets.forEach { tSec ->
-            if (isPhotoSection) {
-                val lbl = formatHms(tSec)
-                items.add(SectionItem(tSec, lbl, lbl, lbl, null))
-            } else {
-                val eSec = minOf(tSec + 10, totalVideoSeconds)
-                items.add(SectionItem(tSec, formatHms(eSec), formatHms(tSec), formatHms(eSec), null))
-            }
+        // Dar 5 minute (300 sec) par items: 00:00:00, 00:05:00, 00:10:00...
+        var sec = 0
+        while (sec <= totalVideoSeconds) {
+            items.add(InVideoItem(sec, formatHms(sec), null))
+            sec += 300
         }
         adapter.notifyDataSetChanged()
-        tvStatus.text = "$labelBadge: Low-data thumbnails load thay chhe (0 / ${items.size})..."
 
-        val startTimeMs = System.currentTimeMillis()
+        if (!photoMode) {
+            // 📽️ Box: 0 data usage — koi thumbnail ke video load nahi thay
+            pbSpinner.visibility = View.GONE
+            tvStatus.text = "0 Data Mode: Koi pan time box par tap karo Play karva mate."
+            return
+        }
+
+        // 🖼️ Box: Fast low-quality thumbnails (Max 10 MB data cap)
+        pbSpinner.visibility = View.VISIBLE
+        tvStatus.text = "Low-data thumbnails load thay chhe (0 / ${items.size})..."
+
         loadJob = scope.launch(Dispatchers.IO) {
             val semaphore = Semaphore(4)
-            var loadedCount = 0
+            var loaded = 0
+            var bytesUsed = 0L
+            val maxBytes = 10L * 1024L * 1024L // Max 10 MB cap
 
             coroutineScope {
                 items.mapIndexed { index, item ->
                     async {
                         semaphore.withPermit {
-                            if (isStopped || !isActive) return@withPermit
-                            val thumbSec = if (isPhotoSection) item.targetSec else minOf(item.targetSec + 1, totalVideoSeconds)
-                            val bmp = extractSingleFrameJpeg(thumbSec, lowQuality = true)
-
-                            if (!isStopped && bmp != null) {
-                                item.bitmap = bmp
+                            if (!isActive || bytesUsed >= maxBytes) return@withPermit
+                            val pair = extractJpeg(item.sec, lowQuality = true)
+                            if (pair != null) {
+                                bytesUsed += pair.second
+                                item.bitmap = pair.first
                                 withContext(Dispatchers.Main) {
-                                    loadedCount++
+                                    loaded++
                                     adapter.notifyItemChanged(index)
-                                    tvStatus.text = "$labelBadge: $loadedCount / ${items.size} loaded"
+                                    tvStatus.text = "Loaded: $loaded / ${items.size} (Tap to Preview)"
                                 }
                             }
                         }
@@ -254,36 +192,34 @@ class SectionActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
-                btnStopLoad.visibility = View.GONE
-                pbSectionSpinner.visibility = View.GONE
-                if (!isStopped) {
-                    val secTaken = ((System.currentTimeMillis() - startTimeMs) / 1000.0)
-                    tvStatus.text = String.format(Locale.US, "$labelBadge Ready (%.1fs) — Tap karo Preview mate.", secTaken)
-                }
+                pbSpinner.visibility = View.GONE
+                tvStatus.text = "Ready ($loaded screenshots) — Tap karo Original Preview mate."
             }
         }
     }
 
-    private suspend fun extractSingleFrameJpeg(sec: Int, lowQuality: Boolean): Bitmap? {
-        val tempImg = File(cacheDir, "f_${sec}_${System.nanoTime()}.jpg")
-        val scaleArg = if (lowQuality) "-vf scale=128:72 -q:v 18" else "-q:v 2"
-        val cmd = "-y -ss $sec -i \"$videoUrl\" -frames:v 1 $scaleArg \"${tempImg.absolutePath}\""
+    private suspend fun extractJpeg(sec: Int, lowQuality: Boolean): Pair<Bitmap, Long>? {
+        val tempFile = File(cacheDir, "iv_${sec}_${System.nanoTime()}.jpg")
+        val qualityArg = if (lowQuality) "-vf scale=128:72 -q:v 22" else "-q:v 2"
+        val cmd = "-y -ss $sec -i \"$videoUrl\" -frames:v 1 $qualityArg \"${tempFile.absolutePath}\""
 
         val done = CompletableDeferred<Boolean>()
-        FFmpegKit.executeAsync(cmd) { session ->
-            done.complete(ReturnCode.isSuccess(session.returnCode))
-        }
+        FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
         val ok = done.await()
-        val bmp = if (ok && tempImg.exists() && tempImg.length() > 100L) {
-            BitmapFactory.decodeFile(tempImg.absolutePath)
+
+        val result = if (ok && tempFile.exists() && tempFile.length() > 100L) {
+            val sz = tempFile.length()
+            val bmp = BitmapFactory.decodeFile(tempFile.absolutePath)
+            if (bmp != null) Pair(bmp, sz) else null
         } else null
-        if (tempImg.exists()) tempImg.delete()
-        return bmp
+
+        if (tempFile.exists()) tempFile.delete()
+        return result
     }
 
-    // ==================== 🖼️ PHOTO PREVIEW (ORIGINAL QUALITY ON TAP) ====================
-    private fun showPhotoPreviewDialog(item: SectionItem) {
-        val container = LinearLayout(this).apply {
+    // ==================== 🖼️ ORIGINAL PHOTO PREVIEW + DOWNLOAD (0 EXTRA DATA) ====================
+    private fun showPhotoPreviewDialog(item: InVideoItem) {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(24, 24, 24, 16)
@@ -293,201 +229,316 @@ class SectionActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             if (item.bitmap != null && !item.bitmap!!.isRecycled) setImageBitmap(item.bitmap)
         }
-        val progress = ProgressBar(this)
-        val tvInfo = TextView(this).apply {
-            text = "Original quality load thay chhe (${item.labelTime})..."
+        val prog = ProgressBar(this)
+        val tv = TextView(this).apply {
+            text = "Original quality screenshot load thay chhe (${item.labelTime})..."
             textSize = 13f; gravity = Gravity.CENTER; setPadding(0, 12, 0, 12)
         }
-        val btnDownload = ImageButton(this).apply {
+        val btnDl = ImageButton(this).apply {
             setImageResource(android.R.drawable.stat_sys_download)
-            setBackgroundColor(0xFF00796B.toInt())
-            setPadding(40, 20, 40, 20)
+            setBackgroundColor(0xFF2176BD.toInt())
+            setPadding(42, 20, 42, 20)
             isEnabled = false; alpha = 0.5f
         }
-        container.addView(iv); container.addView(progress); container.addView(tvInfo); container.addView(btnDownload)
+        box.addView(iv); box.addView(prog); box.addView(tv); box.addView(btnDl)
 
-        var fullBitmap: Bitmap? = null
+        var fullBmp: Bitmap? = null
         var handedOff = false
-        val dialog = AlertDialog.Builder(this).setView(container).setNegativeButton("Close", null).create()
+        val dlg = AlertDialog.Builder(this).setView(box).setNegativeButton("Close", null).create()
 
         val job = scope.launch(Dispatchers.IO) {
-            val bmp = extractSingleFrameJpeg(item.targetSec, lowQuality = false)
+            val pair = extractJpeg(item.sec, lowQuality = false)
             withContext(Dispatchers.Main) {
-                progress.visibility = View.GONE
-                if (bmp != null) {
-                    fullBitmap = bmp
-                    iv.setImageBitmap(bmp)
-                    tvInfo.text = "Original Quality Ready (${item.labelTime})"
-                    btnDownload.isEnabled = true; btnDownload.alpha = 1f
-                } else {
-                    tvInfo.text = "Load error. Fari try karo."
-                }
+                prog.visibility = View.GONE
+                if (pair != null) {
+                    fullBmp = pair.first
+                    iv.setImageBitmap(pair.first)
+                    tv.text = "Original Quality (${item.labelTime})"
+                    btnDl.isEnabled = true; btnDl.alpha = 1f
+                } else tv.text = "Load error. Fari try karo."
             }
         }
 
-        btnDownload.setOnClickListener {
-            val bmp = fullBitmap ?: return@setOnClickListener
+        btnDl.setOnClickListener {
+            val bmp = fullBmp ?: return@setOnClickListener
             handedOff = true
             TeleTrimService.pendingPhotoBitmap = bmp
-            val fileName = "Shot_${item.labelTime.replace(":", "-")}_${System.currentTimeMillis()}.jpg"
+            val name = "Shot_${item.labelTime.replace(":", "-")}_${System.currentTimeMillis()}.jpg"
             ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
                 action = TeleTrimService.ACTION_SAVE_CACHED_PHOTO
-                putExtra(TeleTrimService.EXTRA_FILE_NAME, fileName)
+                putExtra(TeleTrimService.EXTRA_FILE_NAME, name)
             })
-            dialog.dismiss()
+            dlg.dismiss()
         }
 
-        dialog.setOnDismissListener {
+        dlg.setOnDismissListener {
             job.cancel()
-            if (!handedOff) fullBitmap?.let { if (!it.isRecycled) it.recycle() }
+            if (!handedOff) fullBmp?.let { if (!it.isRecycled) it.recycle() }
         }
-        dialog.show()
+        dlg.show()
     }
-    // ==================== 📽️ VIDEO PREVIEW + IN-APP PLAYER ====================
-    private fun showVideoPlayerPreviewDialog(item: SectionItem) {
+    // ==================== 📽️ 10-SEC CHUNK VIDEO PLAYER ====================
+    private fun showChunkVideoPlayerDialog(item: InVideoItem) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(0xFF121212.toInt())
-            setPadding(16, 16, 16, 16)
+            setBackgroundColor(0xFF0E1116.toInt())
+            setPadding(16, 12, 16, 12)
         }
-        val playerFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 540)
+
+        // Top bar inside player: Title + Download + Close
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tvTitle = TextView(this).apply {
+            text = "10s Chunk Preview (Hindi/Selected Audio)"
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 13sp
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnDlClip = ImageButton(this).apply {
+            setImageResource(android.R.drawable.stat_sys_download)
+            setBackgroundColor(0xFF2176BD.toInt())
+            setPadding(24, 14, 24, 14)
+            isEnabled = false; alpha = 0.45f
+        }
+        val btnClose = Button(this).apply {
+            text = "✕"; setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0xFF374151.toInt())
+            layoutParams = LinearLayout.LayoutParams(96, 84).apply { marginStart = 12 }
+        }
+        topBar.addView(tvTitle); topBar.addView(btnDlClip); topBar.addView(btnClose)
+
+        // Video Frame with Center Play/Pause Button & Spinner
+        val videoFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 520).apply { topMargin = 8 }
             setBackgroundColor(0xFF000000.toInt())
         }
         val videoView = VideoView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER)
         }
-        val progress = ProgressBar(this).apply {
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        val centerPlayBtn = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_media_play)
+            setBackgroundColor(0xAA222222.toInt())
+            setPadding(44, 44, 44, 44)
+            layoutParams = FrameLayout.LayoutParams(160, 160, Gravity.CENTER)
         }
-        playerFrame.addView(videoView); playerFrame.addView(progress)
+        val centerSpinner = ProgressBar(this).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(120, 120, Gravity.CENTER)
+        }
+        videoFrame.addView(videoView); videoFrame.addView(centerPlayBtn); videoFrame.addView(centerSpinner)
 
-        val tvInfo = TextView(this).apply {
-            text = "10s Clip (${item.startStr} → ${item.endStr}) load thay chhe..."
-            setTextColor(0xFFFFFFFF.toInt()); textSize = 13f; gravity = Gravity.CENTER; setPadding(0, 12, 0, 12)
-        }
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        val btnScreen = Button(this).apply {
-            text = "⛶ Full Screen"; isAllCaps = false; setBackgroundColor(0xFF455A64.toInt()); setTextColor(0xFFFFFFFF.toInt())
-        }
-        val btnDownload = ImageButton(this).apply {
-            setImageResource(android.R.drawable.stat_sys_download); setBackgroundColor(0xFF1976D2.toInt())
-            setPadding(36, 18, 36, 18); isEnabled = false; alpha = 0.5f
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 18 }
-        }
-        val btnClose = Button(this).apply {
-            text = "Close"; isAllCaps = false; setBackgroundColor(0xFFD32F2F.toInt()); setTextColor(0xFFFFFFFF.toInt())
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 18 }
-        }
-        btnRow.addView(btnScreen); btnRow.addView(btnDownload); btnRow.addView(btnClose)
-        root.addView(playerFrame); root.addView(tvInfo); root.addView(btnRow)
-
-        val dialog = AlertDialog.Builder(this).setView(root).create()
-        var isFull = false
-        btnScreen.setOnClickListener {
-            isFull = !isFull
-            if (isFull) {
-                btnScreen.text = "🗗 Half Screen"
-                dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-                playerFrame.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            } else {
-                btnScreen.text = "⛶ Full Screen"
-                dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-                playerFrame.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 540)
-            }
+        // Horizontal SeekBar (Full Video Length — dragging does NOT load video!)
+        val seekBar = SeekBar(this).apply {
+            max = totalVideoSeconds.coerceAtLeast(1)
+            progress = item.sec.coerceIn(0, max)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 10 }
         }
 
-        val tempClip = File(cacheDir, "Preview_${System.currentTimeMillis()}.mp4")
-        var clipReady = false
+        // Bottom Controls Row: Current Time | ↺3 | Half/Full Screen | ↻3 | Full Video Length
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 6, 4, 4)
+        }
+        val tvCurTime = TextView(this).apply {
+            text = formatHms(item.sec)
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 13sp; typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val spacer1 = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
+        val btnBack3 = Button(this).apply {
+            text = "↺3"; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt()); setBackgroundColor(0xFF1F2937.toInt())
+            layoutParams = LinearLayout.LayoutParams(110, 88)
+        }
+        val btnScreenMode = Button(this).apply {
+            text = "⛶"; setTextColor(0xFFFFFFFF.toInt()); setBackgroundColor(0xFF1F2937.toInt())
+            layoutParams = LinearLayout.LayoutParams(110, 88).apply { marginStart = 12; marginEnd = 12 }
+        }
+        val btnFwd3 = Button(this).apply {
+            text = "↻3"; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt()); setBackgroundColor(0xFF1F2937.toInt())
+            layoutParams = LinearLayout.LayoutParams(110, 88)
+        }
+        val spacer2 = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
+        val tvTotalTime = TextView(this).apply {
+            text = formatHms(totalVideoSeconds)
+            setTextColor(0xFFCCCCCC.toInt()); textSize = 13sp
+        }
+        bottomRow.addView(tvCurTime); bottomRow.addView(spacer1)
+        bottomRow.addView(btnBack3); bottomRow.addView(btnScreenMode); bottomRow.addView(btnFwd3)
+        bottomRow.addView(spacer2); bottomRow.addView(tvTotalTime)
+
+        root.addView(topBar); root.addView(videoFrame); root.addView(seekBar); root.addView(bottomRow)
+
+        val dlg = AlertDialog.Builder(this).setView(root).create()
+
+        var cursorSec = item.sec
+        var chunkStartSec = -1
+        var chunkEndSec = -1
+        var chunkCompleted = false
+        var isLoadingChunk = false
+        var isFullScreen = false
+        var activeChunkFile: File? = null
         var handedOff = false
+        var loadChunkJob: Job? = null
 
-        val clipJob = scope.launch(Dispatchers.IO) {
-            val ok = trimTenSecToCache(item.targetSec, minOf(item.targetSec + 10, totalVideoSeconds), tempClip)
-            withContext(Dispatchers.Main) {
-                progress.visibility = View.GONE
-                if (ok && tempClip.exists() && tempClip.length() > 1024L) {
-                    clipReady = true
-                    tvInfo.text = "Playing: ${item.startStr} → ${item.endStr} (Original Quality)"
-                    btnDownload.isEnabled = true; btnDownload.alpha = 1f
-                    val mc = MediaController(this@SectionActivity).apply { setAnchorView(videoView) }
-                    videoView.setMediaController(mc)
-                    videoView.setVideoURI(Uri.fromFile(tempClip))
-                    videoView.setOnPreparedListener { mp -> mp.isLooping = true; videoView.start() }
-                } else {
-                    tvInfo.text = "Clip load error. Fari try karo."
+        val resetChunkState = {
+            loadChunkJob?.cancel()
+            try { videoView.stopPlayback() } catch (_: Exception) {}
+            activeChunkFile?.let { if (it.exists()) it.delete() }
+            activeChunkFile = null
+            chunkStartSec = -1
+            chunkEndSec = -1
+            chunkCompleted = false
+            isLoadingChunk = false
+            centerSpinner.visibility = View.GONE
+            centerPlayBtn.setImageResource(android.R.drawable.ic_media_play)
+            btnDlClip.isEnabled = false; btnDlClip.alpha = 0.45f
+        }
+
+        // Ticker to update dot position while 10s chunk is playing
+        val tickerJob = scope.launch {
+            while (isActive) {
+                delay(250)
+                if (videoView.isPlaying && chunkStartSec >= 0) {
+                    val liveSec = (chunkStartSec + (videoView.currentPosition / 1000)).coerceIn(0, totalVideoSeconds)
+                    cursorSec = liveSec
+                    seekBar.progress = liveSec
+                    tvCurTime.text = formatHms(liveSec)
                 }
             }
         }
 
-        btnDownload.setOnClickListener {
-            if (!clipReady) return@setOnClickListener
-            handedOff = true
-            try { videoView.stopPlayback() } catch (_: Exception) {}
-            val outName = "Clip_${item.startStr.replace(":", "-")}_to_${item.endStr.replace(":", "-")}.mp4"
-            ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
-                action = TeleTrimService.ACTION_SAVE_CACHED_VIDEO
-                putExtra(TeleTrimService.EXTRA_FILE_PATH, tempClip.absolutePath)
-                putExtra(TeleTrimService.EXTRA_FILE_NAME, outName)
-            })
-            dialog.dismiss()
-        }
+        fun loadAndPlayTenSecondsFrom(startAtSec: Int) {
+            if (isLoadingChunk || startAtSec >= totalVideoSeconds) return
+            resetChunkState()
+            isLoadingChunk = true
+            centerSpinner.visibility = View.VISIBLE
 
-        btnClose.setOnClickListener { dialog.dismiss() }
-        dialog.setOnDismissListener {
-            clipJob.cancel()
-            try { videoView.stopPlayback() } catch (_: Exception) {}
-            if (!handedOff && tempClip.exists()) tempClip.delete()
-        }
-        dialog.show()
-    }
+            val endAtSec = minOf(startAtSec + 10, totalVideoSeconds)
+            val dur = (endAtSec - startAtSec).coerceAtLeast(1)
+            val tempFile = File(cacheDir, "Chunk_${startAtSec}_${System.currentTimeMillis()}.mp4")
+            activeChunkFile = tempFile
 
-    private suspend fun trimTenSecToCache(startSec: Int, endSec: Int, outFile: File): Boolean {
-        val dur = (endSec - startSec).coerceAtLeast(1)
-        return if (selectedMethod == 0) {
-            val cmd = "-y -ss $startSec -i \"$videoUrl\" -t $dur -c copy -avoid_negative_ts make_zero -movflags +faststart \"${outFile.absolutePath}\""
-            val done = CompletableDeferred<Boolean>()
-            FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
-            done.await()
-        } else {
-            val extractor = MediaExtractor()
-            var muxer: MediaMuxer? = null
-            var started = false
-            try {
-                extractor.setDataSource(videoUrl, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14)"))
-                val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                muxer = m
-                val map = HashMap<Int, Int>()
-                for (i in 0 until extractor.trackCount) {
-                    val fmt = extractor.getTrackFormat(i)
-                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                    if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                        extractor.selectTrack(i); map[i] = m.addTrack(fmt)
+            loadChunkJob = scope.launch(Dispatchers.IO) {
+                val aIdx = selectedAudioIdx.coerceAtLeast(0)
+                val cmd = "-y -ss $startAtSec -i \"$videoUrl\" -t $dur -map 0:v:0 -map 0:a:$aIdx? -c copy -avoid_negative_ts make_zero -movflags +faststart \"${tempFile.absolutePath}\""
+                val done = CompletableDeferred<Boolean>()
+                FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
+                val ok = done.await()
+
+                withContext(Dispatchers.Main) {
+                    isLoadingChunk = false
+                    centerSpinner.visibility = View.GONE
+                    if (ok && tempFile.exists() && tempFile.length() > 1024L) {
+                        chunkStartSec = startAtSec
+                        chunkEndSec = endAtSec
+                        chunkCompleted = false
+                        btnDlClip.isEnabled = true; btnDlClip.alpha = 1f
+
+                        videoView.setVideoURI(Uri.fromFile(tempFile))
+                        videoView.setOnPreparedListener {
+                            centerPlayBtn.setImageResource(android.R.drawable.ic_media_pause)
+                            videoView.start()
+                        }
+                        videoView.setOnCompletionListener {
+                            // 10 second puru thata video auto-pause + cursor aagal vadhe
+                            cursorSec = endAtSec
+                            seekBar.progress = cursorSec
+                            tvCurTime.text = formatHms(cursorSec)
+                            chunkCompleted = true
+                            centerPlayBtn.setImageResource(android.R.drawable.ic_media_play)
+                        }
+                    } else {
+                        Toast.makeText(this@SectionActivity, "10s clip load error.", Toast.LENGTH_SHORT).show()
                     }
                 }
-                if (map.isEmpty()) return false
-                val startUs = startSec * 1_000_000L; val endUs = endSec * 1_000_000L
-                if (startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                m.start(); started = true
-                val buf = ByteBuffer.allocate(512 * 1024); val info = MediaCodec.BufferInfo(); var baseUs = -1L
-                while (true) {
-                    val idx = extractor.sampleTrackIndex; if (idx < 0) break
-                    val st = extractor.sampleTime; if (st > endUs) break
-                    val sz = extractor.readSampleData(buf, 0); if (sz < 0) break
-                    if (baseUs < 0) baseUs = st
-                    info.set(0, sz, (st - baseUs).coerceAtLeast(0L), extractor.sampleFlags)
-                    map[idx]?.let { m.writeSampleData(it, buf, info) }
-                    extractor.advance()
-                }
-                m.stop(); started = false; m.release(); extractor.release()
-                true
-            } catch (_: Exception) {
-                try { if (started) muxer?.stop() } catch (_: Exception) {}
-                try { muxer?.release() } catch (_: Exception) {}
-                try { extractor.release() } catch (_: Exception) {}
-                false
             }
         }
+        centerPlayBtn.setOnClickListener {
+            if (isLoadingChunk) return@setOnClickListener
+            if (videoView.isPlaying) {
+                videoView.pause()
+                centerPlayBtn.setImageResource(android.R.drawable.ic_media_play)
+            } else if (chunkStartSec >= 0 && !chunkCompleted) {
+                videoView.start()
+                centerPlayBtn.setImageResource(android.R.drawable.ic_media_pause)
+            } else {
+                // First tap OR 10s complete thaya pachi fari Play tap -> aagal no 10s load karvo
+                loadAndPlayTenSecondsFrom(cursorSec)
+            }
+        }
+
+        // SeekBar dot khasedta time badlay pan video load NA thay!
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    cursorSec = progress
+                    tvCurTime.text = formatHms(progress)
+                    resetChunkState()
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        btnBack3.setOnClickListener {
+            val target = (cursorSec - 3).coerceIn(0, totalVideoSeconds)
+            cursorSec = target
+            seekBar.progress = target
+            tvCurTime.text = formatHms(target)
+            if (chunkStartSec >= 0 && target in chunkStartSec..chunkEndSec) {
+                videoView.seekTo((target - chunkStartSec) * 1000)
+            } else resetChunkState()
+        }
+
+        btnFwd3.setOnClickListener {
+            val target = (cursorSec + 3).coerceIn(0, totalVideoSeconds)
+            cursorSec = target
+            seekBar.progress = target
+            tvCurTime.text = formatHms(target)
+            if (chunkStartSec >= 0 && target in chunkStartSec..chunkEndSec) {
+                videoView.seekTo((target - chunkStartSec) * 1000)
+            } else resetChunkState()
+        }
+
+        btnScreenMode.setOnClickListener {
+            isFullScreen = !isFullScreen
+            if (isFullScreen) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                btnScreenMode.text = "🗗"
+                dlg.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                videoFrame.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            } else {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                btnScreenMode.text = "⛶"
+                dlg.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+                videoFrame.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 520)
+            }
+        }
+
+        btnDlClip.setOnClickListener {
+            val f = activeChunkFile ?: return@setOnClickListener
+            if (!f.exists()) return@setOnClickListener
+            handedOff = true
+            try { videoView.stopPlayback() } catch (_: Exception) {}
+            val name = "Clip_${formatHms(chunkStartSec).replace(":", "-")}_to_${formatHms(chunkEndSec).replace(":", "-")}.mp4"
+            ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
+                action = TeleTrimService.ACTION_SAVE_CACHED_VIDEO
+                putExtra(TeleTrimService.EXTRA_FILE_PATH, f.absolutePath)
+                putExtra(TeleTrimService.EXTRA_FILE_NAME, name)
+            })
+            dlg.dismiss()
+        }
+
+        btnClose.setOnClickListener { dlg.dismiss() }
+        dlg.setOnDismissListener {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            tickerJob.cancel()
+            loadChunkJob?.cancel()
+            try { videoView.stopPlayback() } catch (_: Exception) {}
+            if (!handedOff) activeChunkFile?.let { if (it.exists()) it.delete() }
+        }
+        dlg.show()
     }
 
     private fun formatHms(totalSec: Int): String =
@@ -495,17 +546,16 @@ class SectionActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        isStopped = true
         clearItemsMemory()
         scope.cancel()
     }
 }
 
-class SectionGridAdapter(
-    private val items: List<SectionItem>,
-    private val isPhoto: Boolean,
-    private val onClick: (SectionItem) -> Unit
-) : RecyclerView.Adapter<SectionGridAdapter.VH>() {
+class InVideoGridAdapter(
+    private val items: List<InVideoItem>,
+    private val isPhotoMode: () -> Boolean,
+    private val onClick: (InVideoItem) -> Unit
+) : RecyclerView.Adapter<InVideoGridAdapter.VH>() {
 
     class VH(v: View) : RecyclerView.ViewHolder(v) {
         val tvTitle: TextView = v.findViewById(R.id.tvCardTitle)
@@ -521,20 +571,18 @@ class SectionGridAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
-        if (isPhoto) {
-            holder.tvTitle.text = "🖼️ ${item.labelTime}"
-            holder.tvBottom.text = item.labelTime
-        } else {
-            holder.tvTitle.text = "📽️ ${item.labelTime}"
-            holder.tvBottom.text = "${item.startStr} → ${item.endStr}"
-        }
-        holder.ivThumb.visibility = View.VISIBLE
-        if (item.bitmap != null && !item.bitmap!!.isRecycled) {
+        val photo = isPhotoMode()
+        holder.tvTitle.text = if (photo) "${item.labelTime}   🖼️" else "${item.labelTime}   📽️"
+        holder.tvBottom.text = item.labelTime
+
+        if (photo && item.bitmap != null && !item.bitmap!!.isRecycled) {
+            holder.ivThumb.visibility = View.VISIBLE
             holder.ivThumb.setImageBitmap(item.bitmap)
             holder.tvVideoIcon.visibility = View.GONE
         } else {
             holder.ivThumb.setImageDrawable(null)
-            holder.tvVideoIcon.visibility = if (isPhoto) View.GONE else View.VISIBLE
+            holder.tvVideoIcon.visibility = View.VISIBLE
+            holder.tvVideoIcon.text = if (photo) "🖼️" else "📽️"
         }
         holder.itemView.setOnClickListener { onClick(item) }
     }
