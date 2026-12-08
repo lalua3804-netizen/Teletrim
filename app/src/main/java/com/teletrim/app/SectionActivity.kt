@@ -2,9 +2,9 @@ package com.teletrim.app
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.*
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.view.*
 import android.widget.*
@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
@@ -36,6 +37,7 @@ class SectionActivity : AppCompatActivity() {
         const val EXTRA_URL = "extra_url"
         const val EXTRA_IS_PHOTO = "extra_is_photo"
         const val EXTRA_METHOD = "extra_method"
+        const val EXTRA_DURATION_SEC = "extra_duration_sec"
     }
 
     private lateinit var layoutTopQueue: LinearLayout
@@ -43,6 +45,7 @@ class SectionActivity : AppCompatActivity() {
     private lateinit var tvTopQueueSection: TextView
 
     private lateinit var tvHeader: TextView
+    private lateinit var pbSectionSpinner: ProgressBar
     private lateinit var tvStatus: TextView
     private lateinit var btnStopLoad: Button
     private lateinit var layoutPercentTabs: LinearLayout
@@ -68,12 +71,14 @@ class SectionActivity : AppCompatActivity() {
         videoUrl = intent.getStringExtra(EXTRA_URL) ?: ""
         isPhotoSection = intent.getBooleanExtra(EXTRA_IS_PHOTO, true)
         selectedMethod = intent.getIntExtra(EXTRA_METHOD, 0)
+        totalVideoSeconds = intent.getIntExtra(EXTRA_DURATION_SEC, -1)
 
         layoutTopQueue = findViewById(R.id.layoutTopQueueSection)
         pbTopSection = findViewById(R.id.pbTopSection)
         tvTopQueueSection = findViewById(R.id.tvTopQueueSection)
 
         tvHeader = findViewById(R.id.tvSectionHeader)
+        pbSectionSpinner = findViewById(R.id.pbSectionSpinner)
         tvStatus = findViewById(R.id.tvSectionStatus)
         btnStopLoad = findViewById(R.id.btnStopLoad)
         layoutPercentTabs = findViewById(R.id.layoutPercentTabs)
@@ -92,11 +97,20 @@ class SectionActivity : AppCompatActivity() {
             isStopped = true
             loadJob?.cancel()
             btnStopLoad.visibility = View.GONE
+            pbSectionSpinner.visibility = View.GONE
             tvStatus.text = "Loading roki devama aavyu. (${items.size} items)"
         }
 
         observeTopQueue()
-        fetchDurationAndBuildTabs()
+
+        // MainActivity ma length check thai gai hoy to farithi check nahi kare!
+        if (totalVideoSeconds > 0) {
+            buildFivePercentButtons()
+            val firstEnd = totalVideoSeconds / 5
+            loadFastLowResThumbnails(0, firstEnd, "1️⃣ 0-20%")
+        } else {
+            fetchDurationOnceAndStart()
+        }
     }
 
     private fun observeTopQueue() {
@@ -119,27 +133,40 @@ class SectionActivity : AppCompatActivity() {
         adapter.notifyDataSetChanged()
     }
 
-    private fun fetchDurationAndBuildTabs() {
+    private fun fetchDurationOnceAndStart() {
+        pbSectionSpinner.visibility = View.VISIBLE
+        tvStatus.text = "Video length check thai rahi chhe..."
+
         scope.launch(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
+            var durSec = -1
             try {
-                retriever.setDataSource(videoUrl, HashMap())
-                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                totalVideoSeconds = (durMs / 1000L).toInt()
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) { tvStatus.text = "Error: ${e.message}" }
-                return@launch
-            } finally {
-                try { retriever.release() } catch (_: Exception) {}
+                val session = FFprobeKit.getMediaInformation(videoUrl)
+                val d = session.mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
+                if (d > 0.0) durSec = d.toInt()
+            } catch (_: Exception) {}
+
+            if (durSec <= 0) {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(videoUrl, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14)"))
+                    val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    if (ms > 0L) durSec = (ms / 1000L).toInt()
+                } catch (_: Exception) {
+                } finally {
+                    try { r.release() } catch (_: Exception) {}
+                }
             }
 
             withContext(Dispatchers.Main) {
-                if (totalVideoSeconds <= 0) {
+                pbSectionSpinner.visibility = View.GONE
+                if (durSec <= 0) {
                     tvStatus.text = "Video ni length mali nahi. Link check karo."
                     return@withContext
                 }
-                tvStatus.text = "Full Video: ${formatHms(totalVideoSeconds)} — Section pasand karo."
+                totalVideoSeconds = durSec
                 buildFivePercentButtons()
+                val firstEnd = totalVideoSeconds / 5
+                loadFastLowResThumbnails(0, firstEnd, "1️⃣ 0-20%")
             }
         }
     }
@@ -165,7 +192,7 @@ class SectionActivity : AppCompatActivity() {
             layoutPercentTabs.addView(btn)
         }
     }
-    // 4 Parallel Workers -> ~2-4 second ma ultra low-res (128x72) thumbnails load thay
+    // FFmpegKit Fast Keyframe Seek -> 128x72 Low-Data Thumbnails (0x80000000 error vagar)
     private fun loadFastLowResThumbnails(rangeStartSec: Int, rangeEndSec: Int, labelBadge: String) {
         isStopped = true
         loadJob?.cancel()
@@ -173,6 +200,7 @@ class SectionActivity : AppCompatActivity() {
 
         isStopped = false
         btnStopLoad.visibility = View.VISIBLE
+        pbSectionSpinner.visibility = View.VISIBLE
 
         val targets = ArrayList<Int>()
         val startMin = rangeStartSec / 60
@@ -197,7 +225,7 @@ class SectionActivity : AppCompatActivity() {
             }
         }
         adapter.notifyDataSetChanged()
-        tvStatus.text = "$labelBadge: Fast loading (${items.size} thumbnails)..."
+        tvStatus.text = "$labelBadge: Low-data thumbnails load thay chhe (0 / ${items.size})..."
 
         val startTimeMs = System.currentTimeMillis()
         loadJob = scope.launch(Dispatchers.IO) {
@@ -210,16 +238,7 @@ class SectionActivity : AppCompatActivity() {
                         semaphore.withPermit {
                             if (isStopped || !isActive) return@withPermit
                             val thumbSec = if (isPhotoSection) item.targetSec else minOf(item.targetSec + 1, totalVideoSeconds)
-                            val retriever = MediaMetadataRetriever()
-                            val bmp = try {
-                                retriever.setDataSource(videoUrl, HashMap())
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                    retriever.getScaledFrameAtTime(thumbSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 128, 72)
-                                } else {
-                                    retriever.getFrameAtTime(thumbSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                }
-                            } catch (_: Exception) { null }
-                            finally { try { retriever.release() } catch (_: Exception) {} }
+                            val bmp = extractSingleFrameJpeg(thumbSec, lowQuality = true)
 
                             if (!isStopped && bmp != null) {
                                 item.bitmap = bmp
@@ -236,6 +255,7 @@ class SectionActivity : AppCompatActivity() {
 
             withContext(Dispatchers.Main) {
                 btnStopLoad.visibility = View.GONE
+                pbSectionSpinner.visibility = View.GONE
                 if (!isStopped) {
                     val secTaken = ((System.currentTimeMillis() - startTimeMs) / 1000.0)
                     tvStatus.text = String.format(Locale.US, "$labelBadge Ready (%.1fs) — Tap karo Preview mate.", secTaken)
@@ -244,7 +264,24 @@ class SectionActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== 🖼️ PHOTO PREVIEW (0 EXTRA DATA ON DOWNLOAD) ====================
+    private suspend fun extractSingleFrameJpeg(sec: Int, lowQuality: Boolean): Bitmap? {
+        val tempImg = File(cacheDir, "f_${sec}_${System.nanoTime()}.jpg")
+        val scaleArg = if (lowQuality) "-vf scale=128:72 -q:v 18" else "-q:v 2"
+        val cmd = "-y -ss $sec -i \"$videoUrl\" -frames:v 1 $scaleArg \"${tempImg.absolutePath}\""
+
+        val done = CompletableDeferred<Boolean>()
+        FFmpegKit.executeAsync(cmd) { session ->
+            done.complete(ReturnCode.isSuccess(session.returnCode))
+        }
+        val ok = done.await()
+        val bmp = if (ok && tempImg.exists() && tempImg.length() > 100L) {
+            BitmapFactory.decodeFile(tempImg.absolutePath)
+        } else null
+        if (tempImg.exists()) tempImg.delete()
+        return bmp
+    }
+
+    // ==================== 🖼️ PHOTO PREVIEW (ORIGINAL QUALITY ON TAP) ====================
     private fun showPhotoPreviewDialog(item: SectionItem) {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -254,7 +291,7 @@ class SectionActivity : AppCompatActivity() {
         val iv = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 580)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            if (item.bitmap != null) setImageBitmap(item.bitmap)
+            if (item.bitmap != null && !item.bitmap!!.isRecycled) setImageBitmap(item.bitmap)
         }
         val progress = ProgressBar(this)
         val tvInfo = TextView(this).apply {
@@ -274,13 +311,7 @@ class SectionActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this).setView(container).setNegativeButton("Close", null).create()
 
         val job = scope.launch(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
-            val bmp = try {
-                retriever.setDataSource(videoUrl, HashMap())
-                retriever.getFrameAtTime(item.targetSec * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            } catch (_: Exception) { null }
-            finally { try { retriever.release() } catch (_: Exception) {} }
-
+            val bmp = extractSingleFrameJpeg(item.targetSec, lowQuality = false)
             withContext(Dispatchers.Main) {
                 progress.visibility = View.GONE
                 if (bmp != null) {
@@ -312,7 +343,7 @@ class SectionActivity : AppCompatActivity() {
         }
         dialog.show()
     }
-    // ==================== 📽️ VIDEO PREVIEW + IN-APP PLAYER (0 EXTRA DATA ON DOWNLOAD) ====================
+    // ==================== 📽️ VIDEO PREVIEW + IN-APP PLAYER ====================
     private fun showVideoPlayerPreviewDialog(item: SectionItem) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -384,7 +415,7 @@ class SectionActivity : AppCompatActivity() {
                     videoView.setVideoURI(Uri.fromFile(tempClip))
                     videoView.setOnPreparedListener { mp -> mp.isLooping = true; videoView.start() }
                 } else {
-                    tvInfo.text = "Clip load error. Biji method try karo."
+                    tvInfo.text = "Clip load error. Fari try karo."
                 }
             }
         }
@@ -410,6 +441,7 @@ class SectionActivity : AppCompatActivity() {
         }
         dialog.show()
     }
+
     private suspend fun trimTenSecToCache(startSec: Int, endSec: Int, outFile: File): Boolean {
         val dur = (endSec - startSec).coerceAtLeast(1)
         return if (selectedMethod == 0) {
@@ -422,7 +454,7 @@ class SectionActivity : AppCompatActivity() {
             var muxer: MediaMuxer? = null
             var started = false
             try {
-                extractor.setDataSource(videoUrl, emptyMap())
+                extractor.setDataSource(videoUrl, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14)"))
                 val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 muxer = m
                 val map = HashMap<Int, Int>()
