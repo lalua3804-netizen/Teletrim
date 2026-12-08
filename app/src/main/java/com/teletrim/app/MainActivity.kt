@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.animation.OvershootInterpolator
@@ -19,6 +21,10 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var layoutTopQueue: LinearLayout
+    private lateinit var pbTopMain: ProgressBar
+    private lateinit var tvTopQueueMain: TextView
+
     private lateinit var etUrl: EditText
     private lateinit var rgMode: RadioGroup
     private lateinit var rbTrim: RadioButton
@@ -31,11 +37,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCancel: Button
     private lateinit var btnPhotoSection: Button
     private lateinit var btnVideoSection: Button
-    private lateinit var progressBar: ProgressBar
     private lateinit var tvStatus: TextView
 
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private var cachedUrl = ""
+    private var lastCleanedUrl = ""
     private var cachedDurationSec = -1
 
     private val methods = listOf(
@@ -49,6 +54,10 @@ class MainActivity : AppCompatActivity() {
 
         requestNotificationPermission()
 
+        layoutTopQueue = findViewById(R.id.layoutTopQueueMain)
+        pbTopMain = findViewById(R.id.pbTopMain)
+        tvTopQueueMain = findViewById(R.id.tvTopQueueMain)
+
         etUrl = findViewById(R.id.etUrl)
         rgMode = findViewById(R.id.rgMode)
         rbTrim = findViewById(R.id.rbTrim)
@@ -61,7 +70,6 @@ class MainActivity : AppCompatActivity() {
         btnCancel = findViewById(R.id.btnCancel)
         btnPhotoSection = findViewById(R.id.btnPhotoSection)
         btnVideoSection = findViewById(R.id.btnVideoSection)
-        progressBar = findViewById(R.id.progressBar)
         tvStatus = findViewById(R.id.tvStatus)
 
         spinnerMethod.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, methods)
@@ -78,6 +86,23 @@ class MainActivity : AppCompatActivity() {
             updateFormatSpinner()
         }
 
+        // Navi link paste karta juno cache ane data auto-delete
+        etUrl.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val newUrl = s?.toString()?.trim() ?: ""
+                if (newUrl.isNotEmpty() && newUrl != lastCleanedUrl) {
+                    lastCleanedUrl = newUrl
+                    cachedDurationSec = -1
+                    if (!TeleTrimService.uiState.value.isRunning) {
+                        TeleTrimService.clearAppCache(this@MainActivity)
+                        tvStatus.text = "Navi link set — juno cache data clean karyo."
+                    }
+                }
+            }
+        })
+
         updateFormatSpinner()
 
         etStart.setOnClickListener { openDynamicTimePicker("Set Start Time", etStart) }
@@ -91,15 +116,32 @@ class MainActivity : AppCompatActivity() {
         observeServiceState()
     }
 
+    private fun observeServiceState() {
+        uiScope.launch {
+            TeleTrimService.uiState.collect { state ->
+                btnStart.isEnabled = !state.isRunning
+                btnCancel.isEnabled = state.isRunning
+                tvStatus.text = state.status
+
+                if (state.isRunning && state.queueLines.isNotEmpty()) {
+                    layoutTopQueue.visibility = View.VISIBLE
+                    pbTopMain.progress = state.progress
+                    tvTopQueueMain.text = state.queueLines.joinToString("\n")
+                } else {
+                    layoutTopQueue.visibility = View.GONE
+                }
+            }
+        }
+    }
+
     private fun openDynamicTimePicker(title: String, targetEdit: EditText) {
         val url = etUrl.text.toString().trim()
         if (url.isEmpty()) {
-            showSpringWheelTimePicker(title, targetEdit, maxTotalSec = -1)
+            showSpringWheelTimePicker(title, targetEdit, -1)
             return
         }
-
-        if (url == cachedUrl && cachedDurationSec > 0) {
-            showSpringWheelTimePicker(title, targetEdit, maxTotalSec = cachedDurationSec)
+        if (url == lastCleanedUrl && cachedDurationSec > 0) {
+            showSpringWheelTimePicker(title, targetEdit, cachedDurationSec)
             return
         }
 
@@ -109,11 +151,10 @@ class MainActivity : AppCompatActivity() {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(url, HashMap())
-                val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                val durMs = durStr?.toLongOrNull() ?: 0L
+                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 if (durMs > 0) {
                     durSec = (durMs / 1000L).toInt()
-                    cachedUrl = url
+                    lastCleanedUrl = url
                     cachedDurationSec = durSec
                 }
             } catch (_: Exception) {
@@ -121,7 +162,7 @@ class MainActivity : AppCompatActivity() {
                 try { retriever.release() } catch (_: Exception) {}
             }
             withContext(Dispatchers.Main) {
-                showSpringWheelTimePicker(title, targetEdit, maxTotalSec = durSec)
+                showSpringWheelTimePicker(title, targetEdit, durSec)
             }
         }
     }
@@ -141,17 +182,9 @@ class MainActivity : AppCompatActivity() {
 
         tvTitle.text = if (maxTotalSec > 0) "$title (Max ${formatHms(maxTotalSec)})" else title
 
-        npHour.minValue = 0
-        npHour.maxValue = maxH
-        npHour.wrapSelectorWheel = maxH > 0
-
-        npMin.minValue = 0
-        npMin.maxValue = maxM
-        npMin.wrapSelectorWheel = maxM > 0
-
-        npSec.minValue = 0
-        npSec.maxValue = maxS
-        npSec.wrapSelectorWheel = maxS > 0
+        npHour.minValue = 0; npHour.maxValue = maxH; npHour.wrapSelectorWheel = maxH > 0
+        npMin.minValue = 0; npMin.maxValue = maxM; npMin.wrapSelectorWheel = maxM > 0
+        npSec.minValue = 0; npSec.maxValue = maxS; npSec.wrapSelectorWheel = maxS > 0
 
         val parts = targetEdit.text.toString().trim().split(":").mapNotNull { it.toIntOrNull() }
         if (parts.size == 3) {
@@ -164,33 +197,20 @@ class MainActivity : AppCompatActivity() {
             npSec.value = parts[1].coerceIn(0, maxS)
         }
 
-        val dialog = AlertDialog.Builder(this)
-            .setView(dialogView)
-            .create()
-
+        val dialog = AlertDialog.Builder(this).setView(dialogView).create()
         dialog.setOnShowListener {
-            dialogView.scaleX = 0.78f
-            dialogView.scaleY = 0.78f
-            dialogView.alpha = 0f
-            dialogView.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(360)
-                .setInterpolator(OvershootInterpolator(1.5f))
-                .start()
+            dialogView.scaleX = 0.78f; dialogView.scaleY = 0.78f; dialogView.alpha = 0f
+            dialogView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(350)
+                .setInterpolator(OvershootInterpolator(1.5f)).start()
         }
 
         btnCancelDlg.setOnClickListener { dialog.dismiss() }
         btnConfirmDlg.setOnClickListener {
-            var chosenSec = npHour.value * 3600 + npMin.value * 60 + npSec.value
-            if (maxTotalSec > 0 && chosenSec > maxTotalSec) {
-                chosenSec = maxTotalSec
-            }
-            targetEdit.setText(formatHms(chosenSec))
+            var chosen = npHour.value * 3600 + npMin.value * 60 + npSec.value
+            if (maxTotalSec > 0 && chosen > maxTotalSec) chosen = maxTotalSec
+            targetEdit.setText(formatHms(chosen))
             dialog.dismiss()
         }
-
         dialog.show()
     }
 
@@ -200,23 +220,11 @@ class MainActivity : AppCompatActivity() {
             tvStatus.text = "Pehla Telegram Video Link paste karo."
             return
         }
-        val intent = Intent(this, SectionActivity::class.java).apply {
+        startActivity(Intent(this, SectionActivity::class.java).apply {
             putExtra(SectionActivity.EXTRA_URL, url)
             putExtra(SectionActivity.EXTRA_IS_PHOTO, isPhotoSection)
             putExtra(SectionActivity.EXTRA_METHOD, spinnerMethod.selectedItemPosition)
-        }
-        startActivity(intent)
-    }
-
-    private fun observeServiceState() {
-        uiScope.launch {
-            TeleTrimService.uiState.collect { state ->
-                btnStart.isEnabled = !state.isRunning
-                btnCancel.isEnabled = state.isRunning
-                progressBar.progress = state.progress
-                tvStatus.text = state.status
-            }
-        }
+        })
     }
 
     private fun updateFormatSpinner() {
@@ -234,8 +242,6 @@ class MainActivity : AppCompatActivity() {
     private fun startBackgroundProcess() {
         val url = etUrl.text.toString().trim()
         val isTrim = rbTrim.isChecked
-        val methodIdx = spinnerMethod.selectedItemPosition
-        val format = spinnerFormat.selectedItem.toString()
         val startStr = etStart.text.toString().trim().ifEmpty { "00:00:00" }
         val endStr = etEnd.text.toString().trim().ifEmpty { "00:01:00" }
 
@@ -248,30 +254,24 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val intent = Intent(this, TeleTrimService::class.java).apply {
+        ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
             action = TeleTrimService.ACTION_START
             putExtra(TeleTrimService.EXTRA_URL, url)
             putExtra(TeleTrimService.EXTRA_IS_TRIM, isTrim)
-            putExtra(TeleTrimService.EXTRA_METHOD, methodIdx)
-            putExtra(TeleTrimService.EXTRA_FORMAT, format)
+            putExtra(TeleTrimService.EXTRA_METHOD, spinnerMethod.selectedItemPosition)
+            putExtra(TeleTrimService.EXTRA_FORMAT, spinnerFormat.selectedItem.toString())
             putExtra(TeleTrimService.EXTRA_START, startStr)
             putExtra(TeleTrimService.EXTRA_END, endStr)
-        }
-        ContextCompat.startForegroundService(this, intent)
+        })
     }
 
     private fun cancelBackgroundProcess() {
-        val intent = Intent(this, TeleTrimService::class.java).apply {
-            action = TeleTrimService.ACTION_CANCEL
-        }
-        startService(intent)
+        startService(Intent(this, TeleTrimService::class.java).apply { action = TeleTrimService.ACTION_CANCEL })
     }
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 200)
             }
         }
