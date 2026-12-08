@@ -3,6 +3,7 @@ package com.teletrim.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -34,6 +35,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
 
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var cachedUrl = ""
+    private var cachedDurationSec = -1
 
     private val methods = listOf(
         "FFmpegKit (-c copy Zero Lag)",
@@ -77,8 +80,8 @@ class MainActivity : AppCompatActivity() {
 
         updateFormatSpinner()
 
-        etStart.setOnClickListener { showSpringWheelTimePicker("Set Start Time", etStart) }
-        etEnd.setOnClickListener { showSpringWheelTimePicker("Set End Time", etEnd) }
+        etStart.setOnClickListener { openDynamicTimePicker("Set Start Time", etStart) }
+        etEnd.setOnClickListener { openDynamicTimePicker("Set End Time", etEnd) }
 
         btnStart.setOnClickListener { startBackgroundProcess() }
         btnCancel.setOnClickListener { cancelBackgroundProcess() }
@@ -88,7 +91,42 @@ class MainActivity : AppCompatActivity() {
         observeServiceState()
     }
 
-    private fun showSpringWheelTimePicker(title: String, targetEdit: EditText) {
+    private fun openDynamicTimePicker(title: String, targetEdit: EditText) {
+        val url = etUrl.text.toString().trim()
+        if (url.isEmpty()) {
+            showSpringWheelTimePicker(title, targetEdit, maxTotalSec = -1)
+            return
+        }
+
+        if (url == cachedUrl && cachedDurationSec > 0) {
+            showSpringWheelTimePicker(title, targetEdit, maxTotalSec = cachedDurationSec)
+            return
+        }
+
+        Toast.makeText(this, "Video length check thai rahi chhe...", Toast.LENGTH_SHORT).show()
+        uiScope.launch(Dispatchers.IO) {
+            var durSec = -1
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(url, HashMap())
+                val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val durMs = durStr?.toLongOrNull() ?: 0L
+                if (durMs > 0) {
+                    durSec = (durMs / 1000L).toInt()
+                    cachedUrl = url
+                    cachedDurationSec = durSec
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+            withContext(Dispatchers.Main) {
+                showSpringWheelTimePicker(title, targetEdit, maxTotalSec = durSec)
+            }
+        }
+    }
+
+    private fun showSpringWheelTimePicker(title: String, targetEdit: EditText, maxTotalSec: Int) {
         val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_time_picker, null)
         val tvTitle = dialogView.findViewById<TextView>(R.id.tvPickerTitle)
         val npHour = dialogView.findViewById<NumberPicker>(R.id.npHour)
@@ -97,20 +135,33 @@ class MainActivity : AppCompatActivity() {
         val btnCancelDlg = dialogView.findViewById<Button>(R.id.btnPickerCancel)
         val btnConfirmDlg = dialogView.findViewById<Button>(R.id.btnPickerConfirm)
 
-        tvTitle.text = title
-        npHour.minValue = 0; npHour.maxValue = 23
-        npMin.minValue = 0; npMin.maxValue = 59
-        npSec.minValue = 0; npSec.maxValue = 59
+        val maxH = if (maxTotalSec > 0) (maxTotalSec / 3600) else 23
+        val maxM = if (maxTotalSec > 0 && maxH == 0) (maxTotalSec / 60).coerceIn(0, 59) else 59
+        val maxS = if (maxTotalSec > 0 && maxH == 0 && maxM == 0) maxTotalSec.coerceIn(0, 59) else 59
+
+        tvTitle.text = if (maxTotalSec > 0) "$title (Max ${formatHms(maxTotalSec)})" else title
+
+        npHour.minValue = 0
+        npHour.maxValue = maxH
+        npHour.wrapSelectorWheel = maxH > 0
+
+        npMin.minValue = 0
+        npMin.maxValue = maxM
+        npMin.wrapSelectorWheel = maxM > 0
+
+        npSec.minValue = 0
+        npSec.maxValue = maxS
+        npSec.wrapSelectorWheel = maxS > 0
 
         val parts = targetEdit.text.toString().trim().split(":").mapNotNull { it.toIntOrNull() }
         if (parts.size == 3) {
-            npHour.value = parts[0].coerceIn(0, 23)
-            npMin.value = parts[1].coerceIn(0, 59)
-            npSec.value = parts[2].coerceIn(0, 59)
+            npHour.value = parts[0].coerceIn(0, maxH)
+            npMin.value = parts[1].coerceIn(0, maxM)
+            npSec.value = parts[2].coerceIn(0, maxS)
         } else if (parts.size == 2) {
             npHour.value = 0
-            npMin.value = parts[0].coerceIn(0, 59)
-            npSec.value = parts[1].coerceIn(0, 59)
+            npMin.value = parts[0].coerceIn(0, maxM)
+            npSec.value = parts[1].coerceIn(0, maxS)
         }
 
         val dialog = AlertDialog.Builder(this)
@@ -132,8 +183,11 @@ class MainActivity : AppCompatActivity() {
 
         btnCancelDlg.setOnClickListener { dialog.dismiss() }
         btnConfirmDlg.setOnClickListener {
-            val formatted = String.format(Locale.US, "%02d:%02d:%02d", npHour.value, npMin.value, npSec.value)
-            targetEdit.setText(formatted)
+            var chosenSec = npHour.value * 3600 + npMin.value * 60 + npSec.value
+            if (maxTotalSec > 0 && chosenSec > maxTotalSec) {
+                chosenSec = maxTotalSec
+            }
+            targetEdit.setText(formatHms(chosenSec))
             dialog.dismiss()
         }
 
@@ -231,6 +285,13 @@ class MainActivity : AppCompatActivity() {
             3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
             else -> 0.0
         }
+    }
+
+    private fun formatHms(totalSec: Int): String {
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     }
 
     override fun onDestroy() {
