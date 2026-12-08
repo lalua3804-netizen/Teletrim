@@ -5,6 +5,35 @@
     android:orientation="vertical"
     android:padding="12dp">
 
+    <!-- TOP LIVE QUEUE & PERCENTAGE BAR -->
+    <LinearLayout
+        android:id="@+id/layoutTopQueueSection"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:background="#1E293B"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:id="@+id/pbTopSection"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="12dp"
+            android:max="100"
+            android:progress="0" />
+
+        <TextView
+            android:id="@+id/tvTopQueueSection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -43,7 +72,6 @@
         android:text="Video length check thai rahi chhe..."
         android:textSize="13sp" />
 
-    <!-- 5 Percentage Sections (0-20%, 40%, 60%, 80%, 100%) -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
