@@ -292,7 +292,7 @@ class SectionActivity : AppCompatActivity() {
         }
         val tvTitle = TextView(this).apply {
             text = "10s Chunk Preview (Hindi/Selected Audio)"
-            setTextColor(0xFFFFFFFF.toInt()); textSize = 13sp
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 13f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnDlClip = ImageButton(this).apply {
@@ -343,7 +343,7 @@ class SectionActivity : AppCompatActivity() {
         }
         val tvCurTime = TextView(this).apply {
             text = formatHms(item.sec)
-            setTextColor(0xFFFFFFFF.toInt()); textSize = 13sp; typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 13f; typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
         val spacer1 = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         val btnBack3 = Button(this).apply {
@@ -361,7 +361,7 @@ class SectionActivity : AppCompatActivity() {
         val spacer2 = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         val tvTotalTime = TextView(this).apply {
             text = formatHms(totalVideoSeconds)
-            setTextColor(0xFFCCCCCC.toInt()); textSize = 13sp
+            setTextColor(0xFFCCCCCC.toInt()); textSize = 13f
         }
         bottomRow.addView(tvCurTime); bottomRow.addView(spacer1)
         bottomRow.addView(btnBack3); bottomRow.addView(btnScreenMode); bottomRow.addView(btnFwd3)
