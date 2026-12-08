@@ -16,6 +16,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.arthenica.ffmpegkit.FFprobeKit
 import kotlinx.coroutines.*
 import java.util.Locale
 
@@ -26,6 +27,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTopQueueMain: TextView
 
     private lateinit var etUrl: EditText
+    private lateinit var layoutLinkLoader: LinearLayout
+    private lateinit var pbLinkSpinner: ProgressBar
+    private lateinit var tvLinkDurationInfo: TextView
+
     private lateinit var rgMode: RadioGroup
     private lateinit var rbTrim: RadioButton
     private lateinit var layoutTrimTimes: LinearLayout
@@ -40,7 +45,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
 
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private var lastCleanedUrl = ""
+    private var durationFetchJob: Job? = null
+    private var lastUrl = ""
     private var cachedDurationSec = -1
 
     private val methods = listOf(
@@ -59,6 +65,10 @@ class MainActivity : AppCompatActivity() {
         tvTopQueueMain = findViewById(R.id.tvTopQueueMain)
 
         etUrl = findViewById(R.id.etUrl)
+        layoutLinkLoader = findViewById(R.id.layoutLinkLoader)
+        pbLinkSpinner = findViewById(R.id.pbLinkSpinner)
+        tvLinkDurationInfo = findViewById(R.id.tvLinkDurationInfo)
+
         rgMode = findViewById(R.id.rgMode)
         rbTrim = findViewById(R.id.rbTrim)
         layoutTrimTimes = findViewById(R.id.layoutTrimTimes)
@@ -86,19 +96,25 @@ class MainActivity : AppCompatActivity() {
             updateFormatSpinner()
         }
 
-        // Navi link paste karta juno cache ane data auto-delete
+        // Link paste karta j juno cache delete + gol buffering chakkar chalu + auto length check
         etUrl.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 val newUrl = s?.toString()?.trim() ?: ""
-                if (newUrl.isNotEmpty() && newUrl != lastCleanedUrl) {
-                    lastCleanedUrl = newUrl
-                    cachedDurationSec = -1
-                    if (!TeleTrimService.uiState.value.isRunning) {
-                        TeleTrimService.clearAppCache(this@MainActivity)
-                        tvStatus.text = "Navi link set — juno cache data clean karyo."
-                    }
+                if (newUrl == lastUrl) return
+                lastUrl = newUrl
+                cachedDurationSec = -1
+                durationFetchJob?.cancel()
+
+                if (!TeleTrimService.uiState.value.isRunning) {
+                    TeleTrimService.clearAppCache(this@MainActivity)
+                }
+
+                if (newUrl.startsWith("http")) {
+                    startAutoDurationCheck(newUrl)
+                } else {
+                    layoutLinkLoader.visibility = View.GONE
                 }
             }
         })
@@ -114,6 +130,48 @@ class MainActivity : AppCompatActivity() {
         btnVideoSection.setOnClickListener { openSection(isPhotoSection = false) }
 
         observeServiceState()
+    }
+
+    private fun startAutoDurationCheck(url: String) {
+        layoutLinkLoader.visibility = View.VISIBLE
+        pbLinkSpinner.visibility = View.VISIBLE
+        tvLinkDurationInfo.text = "Video length check thai rahi chhe..."
+
+        durationFetchJob = uiScope.launch(Dispatchers.IO) {
+            delay(450)
+            val durSec = fetchVideoDurationSec(url)
+            withContext(Dispatchers.Main) {
+                if (url != lastUrl) return@withContext
+                pbLinkSpinner.visibility = View.GONE
+                if (durSec > 0) {
+                    cachedDurationSec = durSec
+                    tvLinkDurationInfo.text = "Video Length: ${formatHms(durSec)}"
+                } else {
+                    tvLinkDurationInfo.text = "Length auto-mali nahi (Link check karo)"
+                }
+            }
+        }
+    }
+
+    private fun fetchVideoDurationSec(url: String): Int {
+        // 1. FFprobeKit (Telegram /stream/ links par 100% chale chhe)
+        try {
+            val session = FFprobeKit.getMediaInformation(url)
+            val durDouble = session.mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
+            if (durDouble > 0.0) return durDouble.toInt()
+        } catch (_: Exception) {}
+
+        // 2. Fallback: MediaMetadataRetriever with User-Agent
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(url, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14)"))
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (durMs > 0L) (durMs / 1000L).toInt() else -1
+        } catch (_: Exception) {
+            -1
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
     }
 
     private fun observeServiceState() {
@@ -140,30 +198,29 @@ class MainActivity : AppCompatActivity() {
             showSpringWheelTimePicker(title, targetEdit, -1)
             return
         }
-        if (url == lastCleanedUrl && cachedDurationSec > 0) {
+        if (cachedDurationSec > 0) {
             showSpringWheelTimePicker(title, targetEdit, cachedDurationSec)
             return
         }
 
-        Toast.makeText(this, "Video length check thai rahi chhe...", Toast.LENGTH_SHORT).show()
-        uiScope.launch(Dispatchers.IO) {
-            var durSec = -1
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(url, HashMap())
-                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                if (durMs > 0) {
-                    durSec = (durMs / 1000L).toInt()
-                    lastCleanedUrl = url
-                    cachedDurationSec = durSec
+        // Jo haju length check chalti hoy to teni rah juo
+        layoutLinkLoader.visibility = View.VISIBLE
+        pbLinkSpinner.visibility = View.VISIBLE
+        tvLinkDurationInfo.text = "Video length check thai rahi chhe..."
+
+        uiScope.launch {
+            durationFetchJob?.join()
+            if (cachedDurationSec <= 0) {
+                val dur = withContext(Dispatchers.IO) { fetchVideoDurationSec(url) }
+                pbLinkSpinner.visibility = View.GONE
+                if (dur > 0) {
+                    cachedDurationSec = dur
+                    tvLinkDurationInfo.text = "Video Length: ${formatHms(dur)}"
+                } else {
+                    tvLinkDurationInfo.text = "Length mali nahi"
                 }
-            } catch (_: Exception) {
-            } finally {
-                try { retriever.release() } catch (_: Exception) {}
             }
-            withContext(Dispatchers.Main) {
-                showSpringWheelTimePicker(title, targetEdit, durSec)
-            }
+            showSpringWheelTimePicker(title, targetEdit, cachedDurationSec)
         }
     }
 
@@ -224,6 +281,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(SectionActivity.EXTRA_URL, url)
             putExtra(SectionActivity.EXTRA_IS_PHOTO, isPhotoSection)
             putExtra(SectionActivity.EXTRA_METHOD, spinnerMethod.selectedItemPosition)
+            putExtra(SectionActivity.EXTRA_DURATION_SEC, cachedDurationSec)
         })
     }
 
@@ -287,12 +345,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun formatHms(totalSec: Int): String {
-        val h = totalSec / 3600
-        val m = (totalSec % 3600) / 60
-        val s = totalSec % 60
-        return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
-    }
+    private fun formatHms(totalSec: Int): String =
+        String.format(Locale.US, "%02d:%02d:%02d", totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
 
     override fun onDestroy() {
         super.onDestroy()
