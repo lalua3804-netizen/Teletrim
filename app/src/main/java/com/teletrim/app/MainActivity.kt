@@ -154,7 +154,6 @@ class MainActivity : AppCompatActivity() {
             etUrl.setText(savedLink)
         }
     }
-
     private fun savePersistedUrl(url: String) {
         getSharedPreferences("teletrim_prefs", Context.MODE_PRIVATE)
             .edit().putString("saved_url", url).apply()
@@ -233,7 +232,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
     private fun setupWheelPickers(maxTotalSec: Int) {
         val maxH = if (maxTotalSec > 0) (maxTotalSec / 3600) else 23
         val maxM = if (maxTotalSec > 0 && maxH == 0) (maxTotalSec / 60).coerceIn(0, 59) else 59
@@ -290,7 +288,6 @@ class MainActivity : AppCompatActivity() {
             sNp.value = cachedDurationSec % 60
         }
     }
-
     private fun observeServiceState() {
         uiScope.launch {
             TeleTrimService.uiState.collect { state ->
