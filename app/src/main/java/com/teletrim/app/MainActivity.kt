@@ -1,24 +1,27 @@
 package com.teletrim.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
 import android.widget.*
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.arthenica.ffmpegkit.FFprobeKit
 import kotlinx.coroutines.*
 import java.util.Locale
+
+data class AudioTrackItem(val index: Int, val label: String, val codec: String) {
+    override fun toString(): String = label
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -27,37 +30,40 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTopQueueMain: TextView
 
     private lateinit var etUrl: EditText
+    private lateinit var btnClearUrl: Button
     private lateinit var layoutLinkLoader: LinearLayout
     private lateinit var pbLinkSpinner: ProgressBar
     private lateinit var tvLinkDurationInfo: TextView
 
     private lateinit var rgMode: RadioGroup
     private lateinit var rbTrim: RadioButton
+    private lateinit var spinnerAudioTrack: Spinner
+
     private lateinit var layoutTrimTimes: LinearLayout
-    private lateinit var etStart: EditText
-    private lateinit var etEnd: EditText
-    private lateinit var spinnerMethod: Spinner
-    private lateinit var spinnerFormat: Spinner
+    private lateinit var cardStartTime: LinearLayout
+    private lateinit var cardEndTime: LinearLayout
+    private lateinit var npStartH: NumberPicker
+    private lateinit var npStartM: NumberPicker
+    private lateinit var npStartS: NumberPicker
+    private lateinit var npEndH: NumberPicker
+    private lateinit var npEndM: NumberPicker
+    private lateinit var npEndS: NumberPicker
+
     private lateinit var btnStart: Button
     private lateinit var btnCancel: Button
-    private lateinit var btnPhotoSection: Button
-    private lateinit var btnVideoSection: Button
+    private lateinit var btnInVideo: Button
     private lateinit var tvStatus: TextView
 
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private var durationFetchJob: Job? = null
+    private var probeJob: Job? = null
     private var lastUrl = ""
     private var cachedDurationSec = -1
-
-    private val methods = listOf(
-        "FFmpegKit (-c copy Zero Lag)",
-        "Android Native (MediaExtractor + Muxer)"
-    )
+    private var cachedIsMkv = false
+    private val audioTracks = ArrayList<AudioTrackItem>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-
         requestNotificationPermission()
 
         layoutTopQueue = findViewById(R.id.layoutTopQueueMain)
@@ -65,112 +71,223 @@ class MainActivity : AppCompatActivity() {
         tvTopQueueMain = findViewById(R.id.tvTopQueueMain)
 
         etUrl = findViewById(R.id.etUrl)
+        btnClearUrl = findViewById(R.id.btnClearUrl)
         layoutLinkLoader = findViewById(R.id.layoutLinkLoader)
         pbLinkSpinner = findViewById(R.id.pbLinkSpinner)
         tvLinkDurationInfo = findViewById(R.id.tvLinkDurationInfo)
 
         rgMode = findViewById(R.id.rgMode)
         rbTrim = findViewById(R.id.rbTrim)
+        spinnerAudioTrack = findViewById(R.id.spinnerAudioTrack)
+
         layoutTrimTimes = findViewById(R.id.layoutTrimTimes)
-        etStart = findViewById(R.id.etStart)
-        etEnd = findViewById(R.id.etEnd)
-        spinnerMethod = findViewById(R.id.spinnerMethod)
-        spinnerFormat = findViewById(R.id.spinnerFormat)
+        cardStartTime = findViewById(R.id.cardStartTime)
+        cardEndTime = findViewById(R.id.cardEndTime)
+        npStartH = findViewById(R.id.npStartH)
+        npStartM = findViewById(R.id.npStartM)
+        npStartS = findViewById(R.id.npStartS)
+        npEndH = findViewById(R.id.npEndH)
+        npEndM = findViewById(R.id.npEndM)
+        npEndS = findViewById(R.id.npEndS)
+
         btnStart = findViewById(R.id.btnStart)
         btnCancel = findViewById(R.id.btnCancel)
-        btnPhotoSection = findViewById(R.id.btnPhotoSection)
-        btnVideoSection = findViewById(R.id.btnVideoSection)
+        btnInVideo = findViewById(R.id.btnInVideo)
         tvStatus = findViewById(R.id.tvStatus)
 
-        spinnerMethod.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, methods)
-        spinnerMethod.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                updateFormatSpinner()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
+        setupDefaultAudioTracks()
+        setupWheelPickers(maxTotalSec = -1)
+        attachSpringEffect(cardStartTime, listOf(npStartH, npStartM, npStartS))
+        attachSpringEffect(cardEndTime, listOf(npEndH, npEndM, npEndS))
 
         rgMode.setOnCheckedChangeListener { _, checkedId ->
-            val isTrim = checkedId == R.id.rbTrim
-            layoutTrimTimes.visibility = if (isTrim) View.VISIBLE else View.GONE
-            updateFormatSpinner()
+            layoutTrimTimes.visibility = if (checkedId == R.id.rbTrim) View.VISIBLE else View.GONE
         }
 
-        // Link paste karta j juno cache delete + gol buffering chakkar chalu + auto length check
+        // × button press karta aakhi link delete + save clear
+        btnClearUrl.setOnClickListener {
+            etUrl.setText("")
+            savePersistedUrl("")
+            layoutLinkLoader.visibility = View.GONE
+            cachedDurationSec = -1
+            setupDefaultAudioTracks()
+            setupWheelPickers(-1)
+            if (!TeleTrimService.uiState.value.isRunning) {
+                TeleTrimService.clearAppCache(this)
+            }
+        }
+
         etUrl.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 val newUrl = s?.toString()?.trim() ?: ""
+                savePersistedUrl(newUrl)
                 if (newUrl == lastUrl) return
                 lastUrl = newUrl
                 cachedDurationSec = -1
-                durationFetchJob?.cancel()
+                probeJob?.cancel()
 
                 if (!TeleTrimService.uiState.value.isRunning) {
                     TeleTrimService.clearAppCache(this@MainActivity)
                 }
 
                 if (newUrl.startsWith("http")) {
-                    startAutoDurationCheck(newUrl)
+                    probeVideoInfo(newUrl)
                 } else {
                     layoutLinkLoader.visibility = View.GONE
                 }
             }
         })
 
-        updateFormatSpinner()
-
-        etStart.setOnClickListener { openDynamicTimePicker("Set Start Time", etStart) }
-        etEnd.setOnClickListener { openDynamicTimePicker("Set End Time", etEnd) }
-
         btnStart.setOnClickListener { startBackgroundProcess() }
-        btnCancel.setOnClickListener { cancelBackgroundProcess() }
-        btnPhotoSection.setOnClickListener { openSection(isPhotoSection = true) }
-        btnVideoSection.setOnClickListener { openSection(isPhotoSection = false) }
+        btnCancel.setOnClickListener {
+            startService(Intent(this, TeleTrimService::class.java).apply { action = TeleTrimService.ACTION_CANCEL })
+        }
+        btnInVideo.setOnClickListener { openInVideoScreen() }
 
         observeServiceState()
+
+        // App close karya pachi pan saved link pachi lavvi
+        val savedLink = getSharedPreferences("teletrim_prefs", Context.MODE_PRIVATE).getString("saved_url", "") ?: ""
+        if (savedLink.isNotEmpty()) {
+            etUrl.setText(savedLink)
+        }
     }
 
-    private fun startAutoDurationCheck(url: String) {
+    private fun savePersistedUrl(url: String) {
+        getSharedPreferences("teletrim_prefs", Context.MODE_PRIVATE)
+            .edit().putString("saved_url", url).apply()
+    }
+
+    private fun setupDefaultAudioTracks() {
+        audioTracks.clear()
+        audioTracks.add(AudioTrackItem(0, "Audio Track (Default)", "aac"))
+        spinnerAudioTrack.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, audioTracks)
+    }
+
+    private fun probeVideoInfo(url: String) {
         layoutLinkLoader.visibility = View.VISIBLE
         pbLinkSpinner.visibility = View.VISIBLE
-        tvLinkDurationInfo.text = "Video length check thai rahi chhe..."
+        tvLinkDurationInfo.text = "Video length & Audio tracks check thay chhe..."
 
-        durationFetchJob = uiScope.launch(Dispatchers.IO) {
+        probeJob = uiScope.launch(Dispatchers.IO) {
             delay(450)
-            val durSec = fetchVideoDurationSec(url)
+            var durSec = -1
+            var isMkv = url.lowercase(Locale.US).contains(".mkv")
+            val detectedTracks = ArrayList<AudioTrackItem>()
+            var hindiIdxInList = 0
+
+            try {
+                val session = FFprobeKit.getMediaInformation(url)
+                val info = session.mediaInformation
+                if (info != null) {
+                    val d = info.duration?.toDoubleOrNull() ?: 0.0
+                    if (d > 0.0) durSec = d.toInt()
+                    val fmt = info.format?.lowercase(Locale.US) ?: ""
+                    if (fmt.contains("matroska") || fmt.contains("webm")) isMkv = true
+
+                    var audioOrder = 0
+                    info.streams?.forEach { st ->
+                        if (st.type == "audio") {
+                            val tags = st.allProperties?.optJSONObject("tags")
+                            val lang = tags?.optString("language", "")?.trim() ?: ""
+                            val title = tags?.optString("title", "")?.trim() ?: ""
+                            val codec = st.codec ?: "aac"
+                            val desc = buildString {
+                                append("Track ${audioOrder + 1}")
+                                if (lang.isNotEmpty()) append(" • ${lang.uppercase(Locale.US)}")
+                                if (title.isNotEmpty()) append(" ($title)")
+                            }
+                            detectedTracks.add(AudioTrackItem(audioOrder, desc, codec))
+                            val check = "${lang.lowercase(Locale.US)} ${title.lowercase(Locale.US)}"
+                            if (check.contains("hin") || check.contains("hindi")) {
+                                hindiIdxInList = audioOrder
+                            }
+                            audioOrder++
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
             withContext(Dispatchers.Main) {
                 if (url != lastUrl) return@withContext
                 pbLinkSpinner.visibility = View.GONE
+                cachedIsMkv = isMkv
+
+                if (detectedTracks.isNotEmpty()) {
+                    audioTracks.clear()
+                    audioTracks.addAll(detectedTracks)
+                    spinnerAudioTrack.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, audioTracks)
+                    spinnerAudioTrack.setSelection(hindiIdxInList)
+                }
+
                 if (durSec > 0) {
                     cachedDurationSec = durSec
-                    tvLinkDurationInfo.text = "Video Length: ${formatHms(durSec)}"
+                    setupWheelPickers(durSec)
+                    val extLabel = if (isMkv) "MKV" else "MP4"
+                    tvLinkDurationInfo.text = "Length: ${formatHms(durSec)} • Format: $extLabel"
                 } else {
-                    tvLinkDurationInfo.text = "Length auto-mali nahi (Link check karo)"
+                    tvLinkDurationInfo.text = "Length mali nahi (Link check karo)"
                 }
             }
         }
     }
 
-    private fun fetchVideoDurationSec(url: String): Int {
-        // 1. FFprobeKit (Telegram /stream/ links par 100% chale chhe)
-        try {
-            val session = FFprobeKit.getMediaInformation(url)
-            val durDouble = session.mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
-            if (durDouble > 0.0) return durDouble.toInt()
-        } catch (_: Exception) {}
+    private fun setupWheelPickers(maxTotalSec: Int) {
+        val maxH = if (maxTotalSec > 0) (maxTotalSec / 3600) else 23
+        val maxM = if (maxTotalSec > 0 && maxH == 0) (maxTotalSec / 60).coerceIn(0, 59) else 59
+        val maxS = if (maxTotalSec > 0 && maxH == 0 && maxM == 0) maxTotalSec.coerceIn(0, 59) else 59
 
-        // 2. Fallback: MediaMetadataRetriever with User-Agent
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(url, mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14)"))
-            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            if (durMs > 0L) (durMs / 1000L).toInt() else -1
-        } catch (_: Exception) {
-            -1
-        } finally {
-            try { retriever.release() } catch (_: Exception) {}
+        listOf(npStartH, npEndH).forEach {
+            it.minValue = 0; it.maxValue = maxH; it.wrapSelectorWheel = maxH > 0
+            it.value = it.value.coerceIn(0, maxH)
+        }
+        listOf(npStartM, npEndM).forEach {
+            it.minValue = 0; it.maxValue = maxM; it.wrapSelectorWheel = maxM > 0
+            it.value = it.value.coerceIn(0, maxM)
+        }
+        listOf(npStartS, npEndS).forEach {
+            it.minValue = 0; it.maxValue = maxS; it.wrapSelectorWheel = maxS > 0
+            it.value = it.value.coerceIn(0, maxS)
+        }
+        if (maxTotalSec > 0) {
+            val defaultEnd = minOf(60, maxTotalSec)
+            npEndH.value = defaultEnd / 3600
+            npEndM.value = (defaultEnd % 3600) / 60
+            npEndS.value = defaultEnd % 60
+        }
+    }
+
+    private fun attachSpringEffect(card: View, pickers: List<NumberPicker>) {
+        val bounce = {
+            card.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120)
+                .withEndAction {
+                    card.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                        .setInterpolator(OvershootInterpolator(2.0f)).start()
+                }.start()
+        }
+        pickers.forEach { np ->
+            np.setOnValueChangedListener { _, _, _ ->
+                clampWheelToMax(np === npStartH || np === npStartM || np === npStartS)
+            }
+            np.setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_DOWN) bounce()
+                false
+            }
+        }
+    }
+
+    private fun clampWheelToMax(isStart: Boolean) {
+        if (cachedDurationSec <= 0) return
+        val hNp = if (isStart) npStartH else npEndH
+        val mNp = if (isStart) npStartM else npEndM
+        val sNp = if (isStart) npStartS else npEndS
+        val chosen = hNp.value * 3600 + mNp.value * 60 + sNp.value
+        if (chosen > cachedDurationSec) {
+            hNp.value = cachedDurationSec / 3600
+            mNp.value = (cachedDurationSec % 3600) / 60
+            sNp.value = cachedDurationSec % 60
         }
     }
 
@@ -178,7 +295,7 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             TeleTrimService.uiState.collect { state ->
                 btnStart.isEnabled = !state.isRunning
-                btnCancel.isEnabled = state.isRunning
+                btnCancel.visibility = if (state.isRunning) View.VISIBLE else View.GONE
                 tvStatus.text = state.status
 
                 if (state.isRunning && state.queueLines.isNotEmpty()) {
@@ -192,139 +309,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openDynamicTimePicker(title: String, targetEdit: EditText) {
-        val url = etUrl.text.toString().trim()
-        if (url.isEmpty()) {
-            showSpringWheelTimePicker(title, targetEdit, -1)
-            return
-        }
-        if (cachedDurationSec > 0) {
-            showSpringWheelTimePicker(title, targetEdit, cachedDurationSec)
-            return
-        }
-
-        // Jo haju length check chalti hoy to teni rah juo
-        layoutLinkLoader.visibility = View.VISIBLE
-        pbLinkSpinner.visibility = View.VISIBLE
-        tvLinkDurationInfo.text = "Video length check thai rahi chhe..."
-
-        uiScope.launch {
-            durationFetchJob?.join()
-            if (cachedDurationSec <= 0) {
-                val dur = withContext(Dispatchers.IO) { fetchVideoDurationSec(url) }
-                pbLinkSpinner.visibility = View.GONE
-                if (dur > 0) {
-                    cachedDurationSec = dur
-                    tvLinkDurationInfo.text = "Video Length: ${formatHms(dur)}"
-                } else {
-                    tvLinkDurationInfo.text = "Length mali nahi"
-                }
-            }
-            showSpringWheelTimePicker(title, targetEdit, cachedDurationSec)
-        }
-    }
-
-    private fun showSpringWheelTimePicker(title: String, targetEdit: EditText, maxTotalSec: Int) {
-        val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_time_picker, null)
-        val tvTitle = dialogView.findViewById<TextView>(R.id.tvPickerTitle)
-        val npHour = dialogView.findViewById<NumberPicker>(R.id.npHour)
-        val npMin = dialogView.findViewById<NumberPicker>(R.id.npMinute)
-        val npSec = dialogView.findViewById<NumberPicker>(R.id.npSecond)
-        val btnCancelDlg = dialogView.findViewById<Button>(R.id.btnPickerCancel)
-        val btnConfirmDlg = dialogView.findViewById<Button>(R.id.btnPickerConfirm)
-
-        val maxH = if (maxTotalSec > 0) (maxTotalSec / 3600) else 23
-        val maxM = if (maxTotalSec > 0 && maxH == 0) (maxTotalSec / 60).coerceIn(0, 59) else 59
-        val maxS = if (maxTotalSec > 0 && maxH == 0 && maxM == 0) maxTotalSec.coerceIn(0, 59) else 59
-
-        tvTitle.text = if (maxTotalSec > 0) "$title (Max ${formatHms(maxTotalSec)})" else title
-
-        npHour.minValue = 0; npHour.maxValue = maxH; npHour.wrapSelectorWheel = maxH > 0
-        npMin.minValue = 0; npMin.maxValue = maxM; npMin.wrapSelectorWheel = maxM > 0
-        npSec.minValue = 0; npSec.maxValue = maxS; npSec.wrapSelectorWheel = maxS > 0
-
-        val parts = targetEdit.text.toString().trim().split(":").mapNotNull { it.toIntOrNull() }
-        if (parts.size == 3) {
-            npHour.value = parts[0].coerceIn(0, maxH)
-            npMin.value = parts[1].coerceIn(0, maxM)
-            npSec.value = parts[2].coerceIn(0, maxS)
-        } else if (parts.size == 2) {
-            npHour.value = 0
-            npMin.value = parts[0].coerceIn(0, maxM)
-            npSec.value = parts[1].coerceIn(0, maxS)
-        }
-
-        val dialog = AlertDialog.Builder(this).setView(dialogView).create()
-        dialog.setOnShowListener {
-            dialogView.scaleX = 0.78f; dialogView.scaleY = 0.78f; dialogView.alpha = 0f
-            dialogView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(350)
-                .setInterpolator(OvershootInterpolator(1.5f)).start()
-        }
-
-        btnCancelDlg.setOnClickListener { dialog.dismiss() }
-        btnConfirmDlg.setOnClickListener {
-            var chosen = npHour.value * 3600 + npMin.value * 60 + npSec.value
-            if (maxTotalSec > 0 && chosen > maxTotalSec) chosen = maxTotalSec
-            targetEdit.setText(formatHms(chosen))
-            dialog.dismiss()
-        }
-        dialog.show()
-    }
-
-    private fun openSection(isPhotoSection: Boolean) {
-        val url = etUrl.text.toString().trim()
-        if (url.isEmpty()) {
-            tvStatus.text = "Pehla Telegram Video Link paste karo."
-            return
-        }
-        startActivity(Intent(this, SectionActivity::class.java).apply {
-            putExtra(SectionActivity.EXTRA_URL, url)
-            putExtra(SectionActivity.EXTRA_IS_PHOTO, isPhotoSection)
-            putExtra(SectionActivity.EXTRA_METHOD, spinnerMethod.selectedItemPosition)
-            putExtra(SectionActivity.EXTRA_DURATION_SEC, cachedDurationSec)
-        })
-    }
-
-    private fun updateFormatSpinner() {
-        val isTrim = rbTrim.isChecked
-        val methodIdx = spinnerMethod.selectedItemPosition
-        val formats = when {
-            methodIdx == 1 && isTrim -> listOf("mp4")
-            methodIdx == 1 && !isTrim -> listOf("m4a")
-            isTrim -> listOf("mp4", "mkv")
-            else -> listOf("m4a", "mp3", "opus")
-        }
-        spinnerFormat.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, formats)
-    }
-
     private fun startBackgroundProcess() {
         val url = etUrl.text.toString().trim()
-        val isTrim = rbTrim.isChecked
-        val startStr = etStart.text.toString().trim().ifEmpty { "00:00:00" }
-        val endStr = etEnd.text.toString().trim().ifEmpty { "00:01:00" }
-
         if (url.isEmpty()) {
             tvStatus.text = "Pehla Telegram Video Link paste karo."
             return
         }
-        if (isTrim && parseTimeToSec(endStr) <= parseTimeToSec(startStr)) {
+        val isTrim = rbTrim.isChecked
+        val startSec = npStartH.value * 3600 + npStartM.value * 60 + npStartS.value
+        val endSec = npEndH.value * 3600 + npEndM.value * 60 + npEndS.value
+
+        if (isTrim && endSec <= startSec) {
             tvStatus.text = "End time, Start time karta vadhare hovo joiye."
             return
         }
 
+        val selectedAudio = audioTracks.getOrNull(spinnerAudioTrack.selectedItemPosition)
         ContextCompat.startForegroundService(this, Intent(this, TeleTrimService::class.java).apply {
             action = TeleTrimService.ACTION_START
             putExtra(TeleTrimService.EXTRA_URL, url)
             putExtra(TeleTrimService.EXTRA_IS_TRIM, isTrim)
-            putExtra(TeleTrimService.EXTRA_METHOD, spinnerMethod.selectedItemPosition)
-            putExtra(TeleTrimService.EXTRA_FORMAT, spinnerFormat.selectedItem.toString())
-            putExtra(TeleTrimService.EXTRA_START, startStr)
-            putExtra(TeleTrimService.EXTRA_END, endStr)
+            putExtra(TeleTrimService.EXTRA_IS_MKV, cachedIsMkv)
+            putExtra(TeleTrimService.EXTRA_AUDIO_IDX, selectedAudio?.index ?: 0)
+            putExtra(TeleTrimService.EXTRA_AUDIO_CODEC, selectedAudio?.codec ?: "aac")
+            putExtra(TeleTrimService.EXTRA_START, formatHms(startSec))
+            putExtra(TeleTrimService.EXTRA_END, formatHms(endSec))
         })
     }
 
-    private fun cancelBackgroundProcess() {
-        startService(Intent(this, TeleTrimService::class.java).apply { action = TeleTrimService.ACTION_CANCEL })
+    private fun openInVideoScreen() {
+        val url = etUrl.text.toString().trim()
+        if (url.isEmpty()) {
+            tvStatus.text = "Pehla Telegram Video Link paste karo."
+            return
+        }
+        val selectedAudio = audioTracks.getOrNull(spinnerAudioTrack.selectedItemPosition)
+        startActivity(Intent(this, SectionActivity::class.java).apply {
+            putExtra(SectionActivity.EXTRA_URL, url)
+            putExtra(SectionActivity.EXTRA_DURATION_SEC, cachedDurationSec)
+            putExtra(SectionActivity.EXTRA_AUDIO_IDX, selectedAudio?.index ?: 0)
+        })
     }
 
     private fun requestNotificationPermission() {
@@ -332,16 +356,6 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 200)
             }
-        }
-    }
-
-    private fun parseTimeToSec(input: String): Double {
-        val parts = input.trim().split(":").mapNotNull { it.toDoubleOrNull() }
-        return when (parts.size) {
-            1 -> parts[0]
-            2 -> parts[0] * 60 + parts[1]
-            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
-            else -> 0.0
         }
     }
 
