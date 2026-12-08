@@ -9,7 +9,7 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <!-- TOP LIVE QUEUE & PERCENTAGE BAR -->
+        <!-- TOP LIVE QUEUE BAR -->
         <LinearLayout
             android:id="@+id/layoutTopQueueMain"
             android:layout_width="match_parent"
@@ -38,17 +38,17 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Header -->
+        <!-- Header (Existing Icon + TeleTrim) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
+            android:layout_marginBottom="16dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <ImageView
-                android:layout_width="32dp"
-                android:layout_height="32dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
                 android:src="@drawable/ic_teletrim_logo" />
 
             <TextView
@@ -56,26 +56,48 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:text="TeleTrim"
-                android:textSize="20sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="1. Telegram Direct Video Link:"
+            android:text="1. Telegram direct video link"
             android:textSize="14sp"
             android:textStyle="bold" />
 
-        <EditText
-            android:id="@+id/etUrl"
+        <!-- Link Paste Box + × Clear Button -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="https://..."
-            android:inputType="textUri"
-            android:minHeight="48dp" />
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <!-- Link ni niche Gol Gol Buffering Chakkar & Video Length Info -->
+            <EditText
+                android:id="@+id/etUrl"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Paste link here..."
+                android:inputType="textUri"
+                android:minHeight="48dp" />
+
+            <Button
+                android:id="@+id/btnClearUrl"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="#374151"
+                android:padding="0dp"
+                android:text="×"
+                android:textColor="#FFFFFF"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Gol Gol Buffering Chakkar & Video Length Info -->
         <LinearLayout
             android:id="@+id/layoutLinkLoader"
             android:layout_width="match_parent"
@@ -106,91 +128,152 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="2. Kaam Pasand Karo:"
+            android:layout_marginTop="14dp"
+            android:text="2. WORK"
             android:textSize="14sp"
             android:textStyle="bold" />
 
-        <RadioGroup
-            android:id="@+id/rgMode"
+        <!-- Video Trim / Full Audio + Audio Track Dropdown -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <RadioButton
-                android:id="@+id/rbTrim"
-                android:layout_width="0dp"
+            <RadioGroup
+                android:id="@+id/rgMode"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:checked="true"
-                android:text="Video Trim" />
+                android:orientation="horizontal">
 
-            <RadioButton
-                android:id="@+id/rbAudio"
+                <RadioButton
+                    android:id="@+id/rbTrim"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Video trim"
+                    android:textSize="13sp" />
+
+                <RadioButton
+                    android:id="@+id/rbAudio"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="Full Audio"
+                    android:textSize="13sp" />
+            </RadioGroup>
+
+            <Spinner
+                android:id="@+id/spinnerAudioTrack"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Full Audio" />
-        </RadioGroup>
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1" />
+        </LinearLayout>
 
+        <!-- Side-by-Side Start Time & End Time Spring Wheel Cards -->
         <LinearLayout
             android:id="@+id/layoutTrimTimes"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="12dp"
             android:orientation="horizontal">
 
-            <EditText
-                android:id="@+id/etStart"
+            <!-- Start Time Box -->
+            <LinearLayout
+                android:id="@+id/cardStartTime"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="false"
-                android:hint="Start (00:00:00)"
-                android:minHeight="48dp"
-                android:text="00:00:00" />
+                android:background="#1E242B"
+                android:orientation="vertical"
+                android:padding="8dp">
 
-            <EditText
-                android:id="@+id/etEnd"
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="Start time"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <NumberPicker
+                        android:id="@+id/npStartH"
+                        android:layout_width="0dp"
+                        android:layout_height="120dp"
+                        android:layout_weight="1" />
+
+                    <NumberPicker
+                        android:id="@+id/npStartM"
+                        android:layout_width="0dp"
+                        android:layout_height="120dp"
+                        android:layout_weight="1" />
+
+                    <NumberPicker
+                        android:id="@+id/npStartS"
+                        android:layout_width="0dp"
+                        android:layout_height="120dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- End Time Box -->
+            <LinearLayout
+                android:id="@+id/cardEndTime"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="false"
-                android:hint="End (00:01:00)"
-                android:minHeight="48dp"
-                android:text="00:01:00" />
+                android:background="#1E242B"
+                android:orientation="vertical"
+                android:padding="8dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="End time"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <NumberPicker
+                        android:id="@+id/npEndH"
+                        android:layout_width="0dp"
+                        android:layout_height="120dp"
+                        android:layout_weight="1" />
+
+                    <NumberPicker
+                        android:id="@+id/npEndM"
+                        android:layout_width="0dp"
+                        android:layout_height="120dp"
+                        android:layout_weight="1" />
+
+                    <NumberPicker
+                        android:id="@+id/npEndS"
+                        android:layout_width="0dp"
+                        android:layout_height="120dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="3. Processing Method Pasand Karo:"
-            android:textSize="14sp"
-            android:textStyle="bold" />
-
-        <Spinner
-            android:id="@+id/spinnerMethod"
-            android:layout_width="match_parent"
-            android:layout_height="48dp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="4. Format Pasand Karo:"
-            android:textSize="14sp"
-            android:textStyle="bold" />
-
-        <Spinner
-            android:id="@+id/spinnerFormat"
-            android:layout_width="match_parent"
-            android:layout_height="48dp" />
-
+        <!-- START DOWNLOAD + Cancel -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -200,60 +283,45 @@
             <Button
                 android:id="@+id/btnStart"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
+                android:layout_height="52dp"
                 android:layout_weight="1"
-                android:text="Start Download" />
+                android:backgroundTint="#2176BD"
+                android:text="START DOWNLOAD"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnCancel"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
+                android:layout_width="wrap_content"
+                android:layout_height="52dp"
+                android:layout_marginStart="8dp"
                 android:backgroundTint="#D32F2F"
-                android:enabled="false"
-                android:text="Cancel" />
+                android:text="Cancel"
+                android:textColor="#FFFFFF"
+                android:visibility="gone" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:gravity="center"
             android:text="Ready"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:textSize="13sp" />
 
-        <LinearLayout
+        <!-- Bottom Box: In Video 📽️ -->
+        <Button
+            android:id="@+id/btnInVideo"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnPhotoSection"
-                android:layout_width="0dp"
-                android:layout_height="54dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="#00796B"
-                android:text="🖼️ section"
-                android:textAllCaps="false"
-                android:textSize="15sp" />
-
-            <Button
-                android:id="@+id/btnVideoSection"
-                android:layout_width="0dp"
-                android:layout_height="54dp"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="#1976D2"
-                android:text="📽️ section"
-                android:textAllCaps="false"
-                android:textSize="15sp" />
-        </LinearLayout>
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
+            android:backgroundTint="#1E293B"
+            android:text="In Video 📽️"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold" />
 
     </LinearLayout>
 </ScrollView>
