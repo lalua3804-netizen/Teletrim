@@ -177,7 +177,6 @@
                     android:layout_marginStart="8dp"
                     android:layout_weight="1" />
             </LinearLayout>
-
             <!-- Start Time & End Time Boxes (Auto Light/Dark Theme) -->
             <LinearLayout
                 android:id="@+id/layoutTrimTimes"
@@ -327,7 +326,6 @@
 
         </LinearLayout>
     </ScrollView>
-
     <!-- ==================== IN VIDEO FLOATING / FULLSCREEN PLAYER OVERLAY ==================== -->
     <FrameLayout
         android:id="@+id/inVideoBackdrop"
@@ -476,4 +474,51 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:progressBackgroundTint="#88FFFFFF"
-       
+                        android:progressTint="#FFFFFF"
+                        android:thumbTint="#FFFFFF" />
+
+                    <RelativeLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp">
+
+                        <TextView
+                            android:id="@+id/tvPlayerCurTime"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_alignParentStart="true"
+                            android:layout_centerVertical="true"
+                            android:text="00:00:00"
+                            android:textColor="#FFFFFF"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPlayerPlayPause"
+                            android:layout_width="48dp"
+                            android:layout_height="34dp"
+                            android:layout_centerInParent="true"
+                            android:gravity="center"
+                            android:text="▶"
+                            android:textColor="#FFFFFF"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvPlayerTotalTime"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_alignParentEnd="true"
+                            android:layout_centerVertical="true"
+                            android:text="00:00:00"
+                            android:textColor="#E5E7EB"
+                            android:textSize="13sp" />
+                    </RelativeLayout>
+                </LinearLayout>
+
+            </RelativeLayout>
+        </FrameLayout>
+    </FrameLayout>
+
+</FrameLayout>
