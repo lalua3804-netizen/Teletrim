@@ -3,7 +3,7 @@ package com.teletrim.app
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
+import android.net.TrafficStats
 import android.net.Uri
 import android.os.*
 import android.provider.MediaStore
@@ -13,7 +13,9 @@ import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.*
+import java.text.SimpleDateFormat
 import java.util.ArrayDeque
+import java.util.Date
 import java.util.Locale
 
 data class ProcessUiState(
@@ -23,18 +25,104 @@ data class ProcessUiState(
     val queueLines: List<String> = emptyList()
 )
 
+data class DataUsageSnapshot(
+    val todayBytes: Long = 0L,
+    val linkPhotoBytes: Long = 0L,
+    val linkVideoBytes: Long = 0L
+)
+
+object DataMeter {
+    val statsFlow = MutableStateFlow(DataUsageSnapshot())
+    private var linkPhotoBytes = 0L
+    private var linkVideoBytes = 0L
+
+    @Synchronized
+    private fun pullDelta(context: Context): Long {
+        val prefs = context.getSharedPreferences("teletrim_data_prefs", Context.MODE_PRIVATE)
+        val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val savedDate = prefs.getString("date", "") ?: ""
+        var todayRx = prefs.getLong("today_rx", 0L)
+        val lastUidRx = prefs.getLong("last_uid_rx", -1L)
+
+        val nowRx = TrafficStats.getUidRxBytes(Process.myUid())
+        if (nowRx < 0L) {
+            if (savedDate != todayStr) {
+                todayRx = 0L
+                prefs.edit().putString("date", todayStr).putLong("today_rx", 0L).apply()
+            }
+            statsFlow.value = DataUsageSnapshot(todayRx, linkPhotoBytes, linkVideoBytes)
+            return 0L
+        }
+
+        val delta: Long
+        if (savedDate != todayStr) {
+            todayRx = 0L
+            delta = 0L
+        } else if (lastUidRx < 0L) {
+            delta = 0L
+        } else if (nowRx < lastUidRx) {
+            delta = nowRx
+        } else {
+            delta = (nowRx - lastUidRx).coerceAtLeast(0L)
+        }
+
+        todayRx += delta
+        prefs.edit()
+            .putString("date", todayStr)
+            .putLong("today_rx", todayRx)
+            .putLong("last_uid_rx", nowRx)
+            .apply()
+
+        statsFlow.value = DataUsageSnapshot(todayRx, linkPhotoBytes, linkVideoBytes)
+        return delta
+    }
+
+    @Synchronized
+    fun sync(context: Context) {
+        pullDelta(context)
+    }
+
+    @Synchronized
+    fun recordPhotoUsage(context: Context) {
+        val d = pullDelta(context)
+        linkPhotoBytes += d
+        statsFlow.value = DataUsageSnapshot(statsFlow.value.todayBytes, linkPhotoBytes, linkVideoBytes)
+    }
+
+    @Synchronized
+    fun recordVideoUsage(context: Context) {
+        val d = pullDelta(context)
+        linkVideoBytes += d
+        statsFlow.value = DataUsageSnapshot(statsFlow.value.todayBytes, linkPhotoBytes, linkVideoBytes)
+    }
+
+    @Synchronized
+    fun resetLinkUsage(context: Context) {
+        pullDelta(context)
+        linkPhotoBytes = 0L
+        linkVideoBytes = 0L
+        statsFlow.value = DataUsageSnapshot(statsFlow.value.todayBytes, 0L, 0L)
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    }
+}
+
 private data class QueueTask(
-    val type: Int, // 0 = FFmpegKit Trim/Audio, 1 = Save Cached Video, 2 = Save Cached Photo
     val title: String,
-    val url: String = "",
-    val isTrim: Boolean = true,
-    val isMkv: Boolean = false,
-    val audioIdx: Int = 0,
-    val audioCodec: String = "aac",
-    val startStr: String = "00:00:00",
-    val endStr: String = "00:01:00",
-    val localPath: String = "",
-    val bitmap: Bitmap? = null
+    val url: String,
+    val isTrim: Boolean,
+    val isMkv: Boolean,
+    val audioIdx: Int,
+    val audioCodec: String,
+    val startStr: String,
+    val endStr: String
 )
 
 class TeleTrimService : Service() {
@@ -50,8 +138,6 @@ class TeleTrimService : Service() {
 
     companion object {
         const val ACTION_START = "com.teletrim.app.START"
-        const val ACTION_SAVE_CACHED_VIDEO = "com.teletrim.app.SAVE_VIDEO"
-        const val ACTION_SAVE_CACHED_PHOTO = "com.teletrim.app.SAVE_PHOTO"
         const val ACTION_CANCEL = "com.teletrim.app.CANCEL"
 
         const val EXTRA_URL = "extra_url"
@@ -61,8 +147,6 @@ class TeleTrimService : Service() {
         const val EXTRA_AUDIO_CODEC = "extra_audio_codec"
         const val EXTRA_START = "extra_start"
         const val EXTRA_END = "extra_end"
-        const val EXTRA_FILE_PATH = "extra_file_path"
-        const val EXTRA_FILE_NAME = "extra_file_name"
 
         private const val PROG_CH = "teletrim_bg_progress"
         private const val DONE_CH = "teletrim_bg_done"
@@ -71,13 +155,8 @@ class TeleTrimService : Service() {
 
         val uiState = MutableStateFlow(ProcessUiState())
 
-        @Volatile
-        var pendingPhotoBitmap: Bitmap? = null
-
         fun clearAppCache(context: Context) {
             try {
-                pendingPhotoBitmap?.let { if (!it.isRecycled) it.recycle() }
-                pendingPhotoBitmap = null
                 context.cacheDir.listFiles()?.forEach { file ->
                     if (file.name != "teletrim_sound1.wav") {
                         file.deleteRecursively()
@@ -107,39 +186,12 @@ class TeleTrimService : Service() {
                 val ext = if (isTrim) (if (isMkv) "mkv" else "mp4") else audioExt(audioCodec)
                 val title = if (isTrim) "Trim ($startStr→$endStr).$ext" else "Full Audio.$ext"
 
-                enqueueTask(
-                    QueueTask(
-                        type = 0,
-                        title = title,
-                        url = url,
-                        isTrim = isTrim,
-                        isMkv = isMkv,
-                        audioIdx = audioIdx,
-                        audioCodec = audioCodec,
-                        startStr = startStr,
-                        endStr = endStr
-                    )
-                )
+                enqueueTask(QueueTask(title, url, isTrim, isMkv, audioIdx, audioCodec, startStr, endStr))
             }
-
-            ACTION_SAVE_CACHED_VIDEO -> {
-                val path = intent.getStringExtra(EXTRA_FILE_PATH) ?: return START_NOT_STICKY
-                val name = intent.getStringExtra(EXTRA_FILE_NAME) ?: "Clip_${System.currentTimeMillis()}.mp4"
-                enqueueTask(QueueTask(type = 1, title = name, localPath = path))
-            }
-
-            ACTION_SAVE_CACHED_PHOTO -> {
-                val name = intent.getStringExtra(EXTRA_FILE_NAME) ?: "Shot_${System.currentTimeMillis()}.jpg"
-                val bmp = pendingPhotoBitmap
-                pendingPhotoBitmap = null
-                if (bmp != null) enqueueTask(QueueTask(type = 2, title = name, bitmap = bmp))
-            }
-
             ACTION_CANCEL -> cancelEverything()
         }
         return START_NOT_STICKY
     }
-
     private fun enqueueTask(task: QueueTask) {
         synchronized(taskQueue) { taskQueue.addLast(task) }
         if (workerJob?.isActive != true) {
@@ -176,13 +228,7 @@ class TeleTrimService : Service() {
                 activeTaskTitle = next.title
                 updateProgress(0, "Chalu chhe: ${next.title}")
 
-                val ok = when (next.type) {
-                    0 -> runFFmpegKitZeroLag(next)
-                    1 -> saveCachedVideoSync(next)
-                    2 -> saveCachedPhotoSync(next)
-                    else -> false
-                }
-
+                val ok = runFFmpegKitZeroLag(next)
                 if (ok) {
                     completed++
                     lastSummary = next.title
@@ -221,13 +267,14 @@ class TeleTrimService : Service() {
 
         val cmd = if (task.isTrim) {
             val fast = if (ext == "mp4") "-movflags +faststart" else ""
-            "-y -ss $startSec -i \"${task.url}\" -t $durSec -map 0:v:0 -map 0:a:$aIdx? -c copy -avoid_negative_ts make_zero $fast \"${outFile.absolutePath}\""
+            "-y -probesize 32768 -analyzeduration 100000 -noaccurate_seek -ss $startSec -i \"${task.url}\" -t $durSec -map 0:v:0 -map 0:a:$aIdx? -c copy -avoid_negative_ts make_zero $fast \"${outFile.absolutePath}\""
         } else {
             val copyOk = task.audioCodec.lowercase(Locale.US) in listOf("aac", "mp3", "opus")
             val codecArg = if (copyOk) "-c:a copy" else "-c:a aac -b:a 128k"
-            "-y -i \"${task.url}\" -vn -map 0:a:$aIdx $codecArg \"${outFile.absolutePath}\""
+            "-y -probesize 32768 -analyzeduration 100000 -i \"${task.url}\" -vn -map 0:a:$aIdx $codecArg \"${outFile.absolutePath}\""
         }
 
+        DataMeter.sync(applicationContext)
         val done = CompletableDeferred<Boolean>()
         FFmpegKit.executeAsync(cmd, { session ->
             done.complete(ReturnCode.isSuccess(session.returnCode))
@@ -239,29 +286,14 @@ class TeleTrimService : Service() {
         })
 
         val ok = done.await()
+        DataMeter.recordVideoUsage(applicationContext)
+
         if (isCancelled || !ok || !outFile.exists() || outFile.length() < 1024L) {
             outFile.delete()
             return false
         }
         val saved = saveFileToDownloads(outFile, fileName, mimeFor(fileName))
         outFile.delete()
-        return saved
-    }
-
-    private fun saveCachedVideoSync(task: QueueTask): Boolean {
-        val src = File(task.localPath)
-        if (!src.exists() || src.length() < 1024L) return false
-        updateProgress(50, "Saving ${task.title} (0 Data)...")
-        val saved = saveFileToDownloads(src, task.title, mimeFor(task.title))
-        src.delete()
-        return saved
-    }
-
-    private fun saveCachedPhotoSync(task: QueueTask): Boolean {
-        val bmp = task.bitmap ?: return false
-        updateProgress(50, "Saving ${task.title} (0 Data)...")
-        val saved = saveBitmapToDownloads(bmp, task.title)
-        if (!bmp.isRecycled) bmp.recycle()
         return saved
     }
 
@@ -290,34 +322,6 @@ class TeleTrimService : Service() {
             return try {
                 val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 src.copyTo(File(dir, name), overwrite = true)
-                true
-            } catch (_: Exception) { false }
-        }
-    }
-
-    private fun saveBitmapToDownloads(bmp: Bitmap, name: String): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var uri: Uri? = null
-            return try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-                contentResolver.openOutputStream(uri)?.use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, out) }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                contentResolver.update(uri, values, null, null)
-                true
-            } catch (_: Exception) {
-                uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
-                false
-            }
-        } else {
-            return try {
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                FileOutputStream(File(dir, name)).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, out) }
                 true
             } catch (_: Exception) { false }
         }
