@@ -15,13 +15,27 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
+            <!-- TODAY & LINK DATA USAGE BAR -->
+            <TextView
+                android:id="@+id/tvDataUsageBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:background="#1E293B"
+                android:gravity="center"
+                android:padding="8dp"
+                android:text="Today: 0 KB  |  Link: 🖼️ 0 KB • 🎬 0 KB"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
             <!-- TOP LIVE QUEUE BAR -->
             <LinearLayout
                 android:id="@+id/layoutTopQueueMain"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="12dp"
-                android:background="#1E293B"
+                android:background="#0F172A"
                 android:orientation="vertical"
                 android:padding="10dp"
                 android:visibility="gone">
@@ -48,7 +62,7 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="16dp"
+                android:layout_marginBottom="14dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -138,7 +152,6 @@
                 android:text="2. WORK"
                 android:textSize="14sp"
                 android:textStyle="bold" />
-
             <!-- Video Trim / Full Audio + Audio Track -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -177,6 +190,7 @@
                     android:layout_marginStart="8dp"
                     android:layout_weight="1" />
             </LinearLayout>
+
             <!-- Start Time & End Time Boxes (Auto Light/Dark Theme) -->
             <LinearLayout
                 android:id="@+id/layoutTrimTimes"
@@ -419,7 +433,6 @@
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
-                    <!-- Empty center space so photo/video scene stays clear -->
                     <View
                         android:layout_width="0dp"
                         android:layout_height="1dp"
