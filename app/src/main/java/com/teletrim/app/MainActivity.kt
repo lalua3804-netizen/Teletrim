@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.LruCache
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -38,6 +39,7 @@ data class AudioTrackItem(val index: Int, val label: String, val codec: String) 
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var tvDataUsageBar: TextView
     private lateinit var layoutTopQueue: LinearLayout
     private lateinit var pbTopMain: ProgressBar
     private lateinit var tvTopQueueMain: TextView
@@ -94,6 +96,9 @@ class MainActivity : AppCompatActivity() {
     private var cachedIsMkv = false
     private val audioTracks = ArrayList<AudioTrackItem>()
 
+    // RAM Cache for instant 0 KB re-load of thumbnails
+    private val thumbCache = LruCache<Int, Bitmap>(30)
+
     // Player State
     private var playerCursorSec = 0
     private var chunkStartSec = -1
@@ -102,7 +107,6 @@ class MainActivity : AppCompatActivity() {
     private var isLoadingPlayer = false
     private var isPlayerFullscreen = false
     private var activeChunkFile: File? = null
-    private var currentThumbBmp: Bitmap? = null
     private var playerTaskJob: Job? = null
     private var hideOverlayJob: Job? = null
     private var tickerJob: Job? = null
@@ -112,6 +116,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         requestNotificationPermission()
 
+        DataMeter.sync(this)
         bindViews()
         applyThemeToTimeBoxes()
         stylePlayerButtons()
@@ -120,7 +125,7 @@ class MainActivity : AppCompatActivity() {
         attachSpringEffect(cardStartTime, listOf(npStartH, npStartM, npStartS))
         attachSpringEffect(cardEndTime, listOf(npEndH, npEndM, npEndS))
         setupInVideoPlayer()
-        observeServiceState()
+        observeServiceAndDataState()
 
         rgMode.setOnCheckedChangeListener { _, checkedId ->
             layoutTrimTimes.visibility = if (checkedId == R.id.rbTrim) View.VISIBLE else View.GONE
@@ -131,6 +136,8 @@ class MainActivity : AppCompatActivity() {
             savePersistedUrl("")
             layoutLinkLoader.visibility = View.GONE
             cachedDurationSec = -1
+            thumbCache.evictAll()
+            DataMeter.resetLinkUsage(this)
             setupDefaultAudioTracks()
             setupWheelPickers(-1)
             if (!TeleTrimService.uiState.value.isRunning) {
@@ -147,6 +154,8 @@ class MainActivity : AppCompatActivity() {
                 if (newUrl == lastUrl) return
                 lastUrl = newUrl
                 cachedDurationSec = -1
+                thumbCache.evictAll()
+                DataMeter.resetLinkUsage(this@MainActivity)
                 probeJob?.cancel()
 
                 if (!TeleTrimService.uiState.value.isRunning) {
@@ -183,6 +192,7 @@ class MainActivity : AppCompatActivity() {
         if (savedLink.isNotEmpty()) etUrl.setText(savedLink)
     }
     private fun bindViews() {
+        tvDataUsageBar = findViewById(R.id.tvDataUsageBar)
         layoutTopQueue = findViewById(R.id.layoutTopQueueMain)
         pbTopMain = findViewById(R.id.pbTopMain)
         tvTopQueueMain = findViewById(R.id.tvTopQueueMain)
@@ -232,7 +242,6 @@ class MainActivity : AppCompatActivity() {
         tvPlayerTotalTime = findViewById(R.id.tvPlayerTotalTime)
     }
 
-    // Light Theme = White/Light Grey | Dark Theme = Dark Grey
     private fun applyThemeToTimeBoxes() {
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val bgColor = if (isDark) Color.parseColor("#1E242B") else Color.parseColor("#F3F4F6")
@@ -279,19 +288,19 @@ class MainActivity : AppCompatActivity() {
         spinnerAudioTrack.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, audioTracks)
     }
 
-    // Max 2 MB data cap (-probesize 2000000) to check video length & Hindi audio track
     private fun probeVideoInfo2MbMax(url: String) {
         layoutLinkLoader.visibility = View.VISIBLE
         pbLinkSpinner.visibility = View.VISIBLE
         tvLinkDurationInfo.text = "Video length check thai rahi chhe..."
 
         probeJob = uiScope.launch(Dispatchers.IO) {
-            delay(450)
+            delay(400)
             var durSec = -1
             var isMkv = url.lowercase(Locale.US).contains(".mkv")
             val detectedTracks = ArrayList<AudioTrackItem>()
             var hindiIdx = 0
 
+            DataMeter.sync(this@MainActivity)
             try {
                 val cmd = "-v error -probesize 2000000 -analyzeduration 2000000 -show_entries format=duration,format_name:stream=index,codec_type,codec_name:stream_tags=language,title -of json \"$url\""
                 val session = FFprobeKit.execute(cmd)
@@ -329,6 +338,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Exception) {}
+            DataMeter.recordVideoUsage(this@MainActivity)
 
             withContext(Dispatchers.Main) {
                 if (url != lastUrl) return@withContext
@@ -410,9 +420,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== IN VIDEO LOW-DATA PLAYER ====================
+    // ==================== IN VIDEO ULTRA-FAST LOW-DATA PLAYER ====================
     private fun setupInVideoPlayer() {
-        // Tap empty area on video/thumbnail -> toggle icons (and auto-hide after 2s)
         inVideoCard.setOnClickListener {
             if (layoutPlayerOverlay.visibility == View.VISIBLE) {
                 hideOverlayJob?.cancel()
@@ -422,9 +431,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Prevent backdrop tap from closing unintentionally unless ✕ is tapped
         inVideoBackdrop.setOnClickListener { }
-
         btnPlayerClose.setOnClickListener { closeInVideoPlayer() }
 
         btnSkipBack5.setOnClickListener { showOverlayWith2SecAutoHide(); jumpPlayerBy(-5) }
@@ -451,7 +458,7 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(sb: SeekBar?) {
                 showOverlayWith2SecAutoHide()
                 resetPlayerChunk()
-                fetchLowQualityFrameAt(playerCursorSec)
+                scheduleFastThumbnailAt(playerCursorSec, delayMs = 0L)
             }
         })
 
@@ -465,7 +472,7 @@ class MainActivity : AppCompatActivity() {
                 ivPlayerVideoView.start()
                 btnPlayerPlayPause.text = "❚❚"
             } else {
-                loadAndPlay10SecChunk(playerCursorSec)
+                loadAndPlay10SecFastCopy(playerCursorSec)
             }
         }
     }
@@ -501,7 +508,6 @@ class MainActivity : AppCompatActivity() {
         inVideoBackdrop.visibility = View.VISIBLE
         showOverlayWith2SecAutoHide()
 
-        // Start live seekbar ticker while playing
         tickerJob?.cancel()
         tickerJob = uiScope.launch {
             while (isActive) {
@@ -515,16 +521,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Load only 1 low-quality thumbnail (~5-10 KB) — do NOT auto-play video
-        fetchLowQualityFrameAt(playerCursorSec)
+        scheduleFastThumbnailAt(playerCursorSec, delayMs = 0L)
     }
 
     private fun closeInVideoPlayer() {
         hideOverlayJob?.cancel()
         tickerJob?.cancel()
         resetPlayerChunk()
-        currentThumbBmp?.let { if (!it.isRecycled) it.recycle() }
-        currentThumbBmp = null
+        thumbCache.evictAll()
         ivPlayerThumb.setImageDrawable(null)
         togglePlayerFullscreen(false)
         inVideoBackdrop.visibility = View.GONE
@@ -576,45 +580,55 @@ class MainActivity : AppCompatActivity() {
             ivPlayerVideoView.seekTo((target - chunkStartSec) * 1000)
         } else {
             resetPlayerChunk()
-            fetchLowQualityFrameAt(target)
+            scheduleFastThumbnailAt(target, delayMs = 280L)
         }
     }
 
-    // Loads 1 low-quality JPEG (~5-12 KB) so scene is visible with minimal data
-    private fun fetchLowQualityFrameAt(sec: Int) {
+    // Ultra-fast Keyframe Thumbnail (-probesize 32768 + -skip_frame nokey + RAM LruCache)
+    private fun scheduleFastThumbnailAt(sec: Int, delayMs: Long) {
         val url = etUrl.text.toString().trim()
         if (url.isEmpty()) return
 
         playerTaskJob?.cancel()
-        isLoadingPlayer = true
-        pbPlayerSpinner.visibility = View.VISIBLE
+        val cached = thumbCache.get(sec)
+        if (cached != null) {
+            pbPlayerSpinner.visibility = View.GONE
+            ivPlayerThumb.setImageBitmap(cached)
+            return
+        }
 
-        playerTaskJob = uiScope.launch(Dispatchers.IO) {
-            val tempJpg = File(cacheDir, "th_${sec}_${System.nanoTime()}.jpg")
-            val cmd = "-y -probesize 1000000 -ss $sec -i \"$url\" -frames:v 1 -vf scale=320:-2 -q:v 22 \"${tempJpg.absolutePath}\""
-            val done = CompletableDeferred<Boolean>()
-            FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
-            val ok = done.await()
+        playerTaskJob = uiScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            isLoadingPlayer = true
+            pbPlayerSpinner.visibility = View.VISIBLE
 
-            val bmp = if (ok && tempJpg.exists() && tempJpg.length() > 100L) {
-                BitmapFactory.decodeFile(tempJpg.absolutePath)
-            } else null
-            if (tempJpg.exists()) tempJpg.delete()
+            val bmp = withContext(Dispatchers.IO) {
+                DataMeter.sync(this@MainActivity)
+                val tempJpg = File(cacheDir, "th_${sec}_${System.nanoTime()}.jpg")
+                val cmd = "-y -probesize 32768 -analyzeduration 100000 -skip_frame nokey -noaccurate_seek -ss $sec -i \"$url\" -frames:v 1 -vf scale=240:-2 -q:v 26 \"${tempJpg.absolutePath}\""
+                val done = CompletableDeferred<Boolean>()
+                FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
+                val ok = done.await()
+                DataMeter.recordPhotoUsage(this@MainActivity)
 
-            withContext(Dispatchers.Main) {
-                isLoadingPlayer = false
-                pbPlayerSpinner.visibility = View.GONE
-                if (bmp != null) {
-                    currentThumbBmp?.let { if (!it.isRecycled) it.recycle() }
-                    currentThumbBmp = bmp
-                    ivPlayerThumb.setImageBitmap(bmp)
-                }
+                val decoded = if (ok && tempJpg.exists() && tempJpg.length() > 100L) {
+                    BitmapFactory.decodeFile(tempJpg.absolutePath)
+                } else null
+                if (tempJpg.exists()) tempJpg.delete()
+                decoded
+            }
+
+            isLoadingPlayer = false
+            pbPlayerSpinner.visibility = View.GONE
+            if (bmp != null) {
+                thumbCache.put(sec, bmp)
+                ivPlayerThumb.setImageBitmap(bmp)
             }
         }
     }
 
-    // Loads ONLY 10 seconds from jumped position & auto-pauses at end
-    private fun loadAndPlay10SecChunk(startAtSec: Int) {
+    // Fast Copy (-c copy) 10s Video Chunk with 32 KB Probe
+    private fun loadAndPlay10SecFastCopy(startAtSec: Int) {
         val url = etUrl.text.toString().trim()
         if (url.isEmpty() || startAtSec >= cachedDurationSec) return
 
@@ -629,10 +643,12 @@ class MainActivity : AppCompatActivity() {
         activeChunkFile = tempMp4
 
         playerTaskJob = uiScope.launch(Dispatchers.IO) {
-            val cmd = "-y -probesize 1500000 -ss $startAtSec -i \"$url\" -t $dur -map 0:v:0 -map 0:a:$aIdx? -c copy -avoid_negative_ts make_zero -movflags +faststart \"${tempMp4.absolutePath}\""
+            DataMeter.sync(this@MainActivity)
+            val cmd = "-y -probesize 32768 -analyzeduration 100000 -noaccurate_seek -ss $startAtSec -i \"$url\" -t $dur -map 0:v:0 -map 0:a:$aIdx? -c copy -avoid_negative_ts make_zero -movflags +faststart \"${tempMp4.absolutePath}\""
             val done = CompletableDeferred<Boolean>()
             FFmpegKit.executeAsync(cmd) { done.complete(ReturnCode.isSuccess(it.returnCode)) }
             val ok = done.await()
+            DataMeter.recordVideoUsage(this@MainActivity)
 
             withContext(Dispatchers.Main) {
                 isLoadingPlayer = false
@@ -663,7 +679,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun observeServiceState() {
+    private fun observeServiceAndDataState() {
         uiScope.launch {
             TeleTrimService.uiState.collect { state ->
                 btnStart.isEnabled = !state.isRunning
@@ -677,6 +693,15 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     layoutTopQueue.visibility = View.GONE
                 }
+            }
+        }
+
+        uiScope.launch {
+            DataMeter.statsFlow.collect { d ->
+                val todayStr = DataMeter.formatBytes(d.todayBytes)
+                val photoStr = DataMeter.formatBytes(d.linkPhotoBytes)
+                val videoStr = DataMeter.formatBytes(d.linkVideoBytes)
+                tvDataUsageBar.text = "Today: $todayStr  |  Link: 🖼️ $photoStr • 🎬 $videoStr"
             }
         }
     }
